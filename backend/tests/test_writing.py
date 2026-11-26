@@ -1,0 +1,50 @@
+from fastapi import HTTPException
+from app import providers
+
+
+def create(c, outline="夏柔进门", pid="default"):
+    t = c.post("/api/turns", params={"project_id": pid}, json={"outline": outline}).json()
+    r = c.post(f"/api/turns/{t['id']}/generate", params={"project_id": pid}, json={})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_rewrite_selected_and_snapshot(client, monkeypatch):
+    t = create(client)
+    base = "/api/turns/" + t["id"]
+    first = t["versions"][0]
+    tasks = []
+
+    def model(cfg, task):
+        tasks.append(task)
+        return f"新正文{len(tasks)}"
+
+    monkeypatch.setattr(providers, "generate", model)
+    for _ in range(2):
+        assert client.post(base + "/rewrite", json={"revision_prompt": "调整节奏"}).is_success
+    assert first["output_text"] in tasks[0] and "新正文1" in tasks[1]
+    client.post(base + "/select-version", json={"generation_id": first["id"]}).raise_for_status()
+    v = client.post(base + "/rewrite", json={"revision_prompt": "调整节奏"}).json()["versions"]
+    assert v[3]["parent_id"] == first["id"] and v[3]["context_snapshot"] == first["context_snapshot"]
+    assert (
+        first["outline"] in tasks[-1] and first["output_text"] in tasks[-1] and "调整节奏" in tasks[-1]
+    )
+    assert v[0] == first and len(client.get("/api/turns").json()) == 1
+    updated = client.post(base + "/generate", json={"outline": "新大纲"}).json()
+    assert updated["versions"][-1]["outline"] == "新大纲"
+    assert (
+        client.post(base + "/select-version", json={"generation_id": first["id"]}).json()["outline"]
+        == first["outline"]
+    )
+
+
+def test_provider_failure_atomic(client, monkeypatch):
+    t = create(client)
+
+    def fail(*args):
+        raise HTTPException(502, "测试失败")
+
+    monkeypatch.setattr(providers, "generate", fail)
+    base = "/api/turns/" + t["id"]
+    assert client.post(base + "/rewrite", json={"revision_prompt": "重写"}).status_code == 502
+    assert client.get(base).json() == t

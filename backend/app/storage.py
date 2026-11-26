@@ -1,0 +1,166 @@
+import json
+import re
+from collections import defaultdict
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from functools import lru_cache
+from pathlib import Path
+from threading import RLock
+from uuid import uuid4
+
+from fastapi import HTTPException
+from sqlalchemy import ForeignKey, Index, UniqueConstraint, create_engine, event, text
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+
+from .config import ROOT, atomic_text, config
+
+locks = defaultdict(RLock)
+GROUPS = ("events", "characters", "organizations", "locations", "world", "summaries", "drafts")
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def uid():
+    return uuid4().hex
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Turn(Base):
+    __tablename__ = "turns"
+    id: Mapped[str] = mapped_column(primary_key=True, default=uid)
+    sequence: Mapped[int]
+    outline: Mapped[str]
+    selected_generation_id: Mapped[str | None] = mapped_column(ForeignKey("generations.id"))
+    status: Mapped[str] = mapped_column(default="pending")
+    created_at: Mapped[str] = mapped_column(default=now)
+    __table_args__ = (
+        Index("active_sequence", "sequence", unique=True, sqlite_where=text("status='active'")),
+    )
+
+
+class Generation(Base):
+    __tablename__ = "generations"
+    id: Mapped[str] = mapped_column(primary_key=True, default=uid)
+    turn_id: Mapped[str] = mapped_column(ForeignKey("turns.id"), index=True)
+    version: Mapped[int]
+    parent_id: Mapped[str | None] = mapped_column(ForeignKey("generations.id"))
+    kind: Mapped[str]
+    outline: Mapped[str]
+    revision_prompt: Mapped[str] = mapped_column(default="")
+    output_text: Mapped[str]
+    context_snapshot: Mapped[str]
+    model_name: Mapped[str]
+    created_at: Mapped[str] = mapped_column(default=now)
+    __table_args__ = (UniqueConstraint("turn_id", "version"),)
+
+
+class MemoryRevision(Base):
+    __tablename__ = "memory_revisions"
+    path: Mapped[str] = mapped_column(primary_key=True)
+    content_hash: Mapped[str]
+    through_sequence: Mapped[int]
+    stale: Mapped[bool] = mapped_column(default=False)
+
+
+class Checkpoint(Base):
+    __tablename__ = "checkpoints"
+    id: Mapped[str] = mapped_column(primary_key=True, default=uid)
+    start_sequence: Mapped[int]
+    covered_through_sequence: Mapped[int]
+    covered_through_turn_id: Mapped[str] = mapped_column(ForeignKey("turns.id"))
+    source_versions: Mapped[str]
+    source_fingerprint: Mapped[str]
+    summary_content: Mapped[str]
+    draft_file: Mapped[str]
+    status: Mapped[str] = mapped_column(default="valid")
+    created_at: Mapped[str] = mapped_column(default=now)
+
+
+def confined(root: Path, *parts: str):
+    path = root.joinpath(*parts).resolve()
+    if not path.is_relative_to(root.resolve()):
+        raise HTTPException(400, "路径越过项目目录")
+    return path
+
+
+def project_path(project_id: str):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", project_id) or Path(project_id).is_reserved():
+        raise HTTPException(422, "无效的项目标识")
+    return confined(config().projects, project_id)
+
+
+@lru_cache(maxsize=32)
+def engine(path: Path):
+    url = confined(path, "database", "novel.db")
+    from sqlalchemy import URL
+
+    eng = create_engine(
+        URL.create("sqlite", database=str(url)), connect_args={"check_same_thread": False}
+    )
+
+    @event.listens_for(eng, "connect")
+    def foreign_keys(connection, _):
+        connection.execute("PRAGMA foreign_keys=ON")
+
+    Base.metadata.create_all(eng)
+    return eng
+
+
+def create_project(project_id, name, existing_ok=False):
+    root = project_path(project_id)
+    with locks[root]:
+        manifest = confined(root, "project.json")
+        if manifest.exists():
+            if not existing_ok:
+                raise HTTPException(409, "项目标识已存在")
+            if all(
+                confined(root, "prompts", name + ".md").exists()
+                for name in ("system", "style", "generate", "rewrite", "summary")
+            ):
+                return
+        for folder in [
+            "database",
+            "worldbook",
+            "vector_db",
+            "prompts",
+            *["memory/" + k for k in GROUPS],
+        ]:
+            confined(root, folder).mkdir(parents=True, exist_ok=True)
+        for src in (ROOT / "prompts").glob("*.md"):
+            dst = confined(root, "prompts", src.name)
+            if not dst.exists():
+                atomic_text(dst, src.read_text(encoding="utf-8"))
+        engine(root)
+        if not manifest.exists():
+            atomic_text(manifest, json.dumps({"id": project_id, "name": name}, ensure_ascii=False))
+
+
+def ensure_default():
+    create_project("default", "我的小说", existing_ok=True)
+
+
+def workspace(project_id: str = "default"):
+    if project_id == "default":
+        ensure_default()
+    root = project_path(project_id)
+    if not confined(root, "project.json").is_file():
+        raise HTTPException(404, "项目不存在")
+    return root
+
+
+@contextmanager
+def transaction(root):
+    with locks[root], Session(engine(root), expire_on_commit=False) as db, db.begin():
+        yield db
+
+
+def require(db, cls, identifier):
+    item = db.get(cls, identifier)
+    if item is None:
+        raise HTTPException(404, "记录不存在")
+    return item

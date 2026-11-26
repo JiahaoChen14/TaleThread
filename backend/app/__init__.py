@@ -1,0 +1,1 @@
+"""TaleThread local novel workspace."""

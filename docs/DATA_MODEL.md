@@ -1,0 +1,12 @@
+# 数据模型与时间线
+项目 ID 是路径安全的标识，每个项目拥有自己的 database/novel.db。项目名通过项目清单保存。
+|实体|关键字段|约束|
+|---|---|---|
+|Turn|id、sequence、outline、selected_generation_id、status、created_at|仅活动时间线上的序号唯一；首次生成成功才纳入计数|
+|Generation|id、turn_id、version、parent_id、kind、outline、revision_prompt、output_text、context_snapshot、model_name、created_at|同一轮版本号唯一；正文和当时的大纲不可变|
+|Checkpoint|id、start_sequence、covered_through_sequence、covered_through_turn_id、source_fingerprint、source_versions、summary_content、draft_file、created_at、status|每段记录有序 Turn/Generation 配对；有效检查点构成连续前缀|
+创建待写轮次时保留粗纲。生成、选择新版本和旧总结失效在同一事务提交。重新生成可以修改大纲，每一版本保留独立大纲。选回旧版会同步恢复大纲。
+总结指针由最后一个有效检查点推导。回滚归档后续轮次，旧序号可以在新时间线上重新使用；永久标识不同。修改旧版使覆盖该位置及之后的检查点全部失效。
+总结原件保存在数据库，用户可在文件中编辑草稿。归档和过期草稿可查阅，均不自动进入检索。
+
+memory_revisions 按项目内相对路径记录人工维护的记忆文件哈希、关联的时间线位置及过期状态。发生回滚或替换旧定稿前先识别外部编辑。检索、精确匹配和重建索引都会检查来源状态。带 source_checkpoint 的文件直接跟随对应检查点。更改文件或确认保存可以重新采用无来源标记的设定。
