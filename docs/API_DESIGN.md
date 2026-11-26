@@ -12,3 +12,20 @@
 |rag/rebuild、rag/status、rag/search|同步重建、查看活动索引、按类型检索|
 |settings|读取配置与密钥状态，更新设置|
 失败使用 HTTP 错误码和 detail。外部模型失败时保持已有版本与指针。自动总结失败单独返回提示，正文已经提交。
+
+## 工作室接口
+
+|方法与路径（相对 /api）|用途|
+|---|---|
+|POST settings/test/{provider}|测试当前表单中的 gemini、deepseek 或 embedding 配置，返回模型、耗时、能力或维度|
+|GET memory/tree|列出文件与空目录，path 为完整项目相对路径|
+|POST memory/folders、PATCH / DELETE memory/folders/{path}|创建目录、在同一父目录内改名、删除空目录|
+|PUT / DELETE memory/files/{path}|保存时提交 expected_hash，创建时可传空串。DELETE 保留路径结构移入 archive|
+|GET / PUT rag/settings|读取、保存当前作品的切块与检索设置|
+|POST rag/preview|传 path 和可选 settings，返回按实际策略生成的片段|
+|GET rag/status、POST rag/check|读取清单和配置兼容性，显式检查还执行维度探测|
+|POST rag/query|提交 query、limit、document_type、entity、entity_field，返回候选数、命中与过滤原因|
+|GET rag/chunks|支持 offset、limit、source、kind 和 chunk_id，返回片段、元数据、维度及前八维|
+|GET rag/metadata|统计活动集合中各业务字段的类型与片段覆盖数|
+
+供应商异常包含 detail 和临时 debug_detail。项目文件与 RAG 操作继续采用 project_id 查询参数。模型设置为全局配置。

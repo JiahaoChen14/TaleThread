@@ -45,11 +45,20 @@ export interface Progress {
   auto_summary: boolean
 }
 export interface Settings {
+  debug_detail?: Record<string, unknown>
   generation_model: string
   generation_base_url: string
   summary_model: string
   summary_base_url: string
   embedding_model: string
+  embedding_provider: string
+  ollama_base_url: string
+  recent_turns: number
+  generation_temperature: number | null
+  generation_top_p: number | null
+  generation_top_k: number | null
+  summary_temperature: number | null
+  summary_top_p: number | null
   embedding_device: string
   token_budget: number
   summary_interval: number
@@ -79,24 +88,44 @@ export const kindName: Record<string, string> = {
   edit: '手动编辑',
 }
 
+export const debugDetail = ref<Record<string, unknown> | null>(null)
+export const groups: Record<string, string> = {
+  'memory/world': '世界观',
+  worldbook: '世界书',
+  'memory/characters': '人物设定',
+  'memory/organizations': '组织设定',
+  'memory/locations': '地点设定',
+  'memory/events': '历史事件',
+  'memory/summaries': '正式总结',
+  'memory/drafts': '总结草稿',
+  prompts: 'Prompt 管理',
+}
+
 export async function request<T>(
   url: string,
   method = 'GET',
   body?: unknown,
   pid = 'default',
 ): Promise<T> {
-  const res = await fetch('/api' + url + '?project_id=' + encodeURIComponent(pid), {
-    method,
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  })
+  debugDetail.value = null
+  const res = await fetch(
+    '/api' + url + (url.includes('?') ? '&' : '?') + 'project_id=' + encodeURIComponent(pid),
+    {
+      method,
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    },
+  )
   if (!res.ok) {
     const issue = await res.json().catch(() => ({}))
+    debugDetail.value = issue.debug_detail || null
     throw new Error(
       typeof issue.detail === 'string' ? issue.detail : '服务请求失败（' + res.status + '）',
     )
   }
-  return res.json()
+  const result = await res.json()
+  if (result?.debug_detail) debugDetail.value = result.debug_detail
+  return result
 }
 
 export const useStudio = defineStore('studio', () => {

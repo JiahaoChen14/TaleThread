@@ -10,3 +10,5 @@
 总结原件保存在数据库，用户可在文件中编辑草稿。归档和过期草稿可查阅，均不自动进入检索。
 
 memory_revisions 按项目内相对路径记录人工维护的记忆文件哈希、关联的时间线位置及过期状态。发生回滚或替换旧定稿前先识别外部编辑。检索、精确匹配和重建索引都会检查来源状态。带 source_checkpoint 的文件直接跟随对应检查点。更改文件或确认保存可以重新采用无来源标记的设定。
+
+项目级 rag-settings.json 与 vector_db/active.json 分别记录期望配置和已建索引。活动清单包括 collection、indexed_at、documents、chunks、provider、model、dimension、chunking_version。旧清单在首次手动重建后升级。SQLite 表结构沿用原版本。

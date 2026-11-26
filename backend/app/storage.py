@@ -91,7 +91,11 @@ def confined(root: Path, *parts: str):
 def project_path(project_id: str):
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", project_id) or Path(project_id).is_reserved():
         raise HTTPException(422, "无效的项目标识")
-    return confined(config().projects, project_id)
+    projects = config().projects
+    path = confined(projects, project_id)
+    if path != projects / project_id:
+        raise HTTPException(400, "项目目录不能使用链接")
+    return path
 
 
 @lru_cache(maxsize=32)

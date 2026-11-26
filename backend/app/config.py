@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import RLock
+from typing import Literal
 
 from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, SecretStr
@@ -13,7 +14,9 @@ config_lock = RLock()
 
 def atomic_text(path: Path, text: str):
     path.parent.mkdir(parents=True, exist_ok=True)
-    f = NamedTemporaryFile("w", dir=path.parent, prefix=path.name + ".", encoding="utf-8", delete=False)
+    f = NamedTemporaryFile(
+        "w", dir=path.parent, prefix=path.name + ".", encoding="utf-8", delete=False
+    )
     tmp = Path(f.name)
     try:
         with f:
@@ -31,6 +34,14 @@ class Options(BaseModel):
     summary_base_url: HttpUrl
     embedding_model: str = Field(min_length=1, max_length=512)
     embedding_device: str = Field(pattern=r"^(cpu|cuda(:\d+)?)$")
+    embedding_provider: Literal["sentence_transformer", "ollama"] = "sentence_transformer"
+    ollama_base_url: HttpUrl = HttpUrl("http://127.0.0.1:11434")
+    recent_turns: int = Field(default=3, ge=0, le=100)
+    generation_temperature: float | None = Field(default=None, ge=0, le=2)
+    generation_top_p: float | None = Field(default=None, ge=0, le=1)
+    generation_top_k: int | None = Field(default=None, ge=1)
+    summary_temperature: float | None = Field(default=None, ge=0, le=2)
+    summary_top_p: float | None = Field(default=None, gt=0, le=1)
     auto_summary: bool
     summary_interval: int = Field(ge=1, le=1000)
     token_budget: int = Field(ge=500, le=500000)
@@ -85,5 +96,7 @@ def save_config(incoming: Config):
         def quote(value):
             return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
-        atomic_text(ENV, "".join(f"{k.upper()}={quote(v)}\n" for k, v in values.items()))
+        atomic_text(
+            ENV, "".join(f"{k.upper()}={quote(v)}\n" for k, v in values.items() if v is not None)
+        )
         return public(config())

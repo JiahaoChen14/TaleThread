@@ -11,11 +11,11 @@ ALLOWED = {"worldbook", "prompts"} | {"memory/" + group for group in GROUPS}
 EXTENSIONS = {".md", ".yaml", ".yml"}
 
 
-def file_path(root, key):
+def managed_path(root, key, folder=False):
     parts = key.split("/")
     if (
         len(parts) < 2
-        or "/".join(parts[:-1]) not in ALLOWED
+        or not any(key.startswith(base + "/") for base in ALLOWED)
         or any(
             p in {"", ".", ".."}
             or p.endswith((".", " "))
@@ -23,19 +23,41 @@ def file_path(root, key):
             or re.search(r'[\\:<>|?*"\x00-\x1f]', p)
             for p in parts
         )
-        or PurePosixPath(key).suffix.lower() not in EXTENSIONS
+        or (not folder and PurePosixPath(key).suffix.lower() not in EXTENSIONS)
     ):
         raise HTTPException(400, "请输入允许目录中的 Markdown 或 YAML 文件名")
+    if folder and key in ALLOWED:
+        raise HTTPException(400, "固定分类目录不可修改")
+    path = root.joinpath(*parts)
+    if path.resolve() != path:
+        raise HTTPException(400, "目录中包含链接")
     return confined(root, *parts)
 
 
+def file_path(root, key):
+    return managed_path(root, key)
+
+
+def tree(root):
+    for base in sorted(ALLOWED):
+        start = root / base
+        if not start.is_dir() or start.resolve() != start:
+            continue
+        pending = [start]
+        while pending:
+            for path in sorted(pending.pop().iterdir()):
+                if path.resolve() != path:
+                    continue
+                key = path.relative_to(root).as_posix()
+                if path.is_dir():
+                    yield key, True
+                    pending.append(path)
+                elif path.suffix.lower() in EXTENSIONS and path.is_file():
+                    yield key, False
+
+
 def files(root):
-    for folder in sorted(ALLOWED):
-        for path in sorted(confined(root, folder).iterdir()):
-            if path.suffix.lower() in EXTENSIONS and path.is_file():
-                key = folder + "/" + path.name
-                file_path(root, key)
-                yield key
+    return (key for key, folder in tree(root) if not folder)
 
 
 def read(root, key):
@@ -53,7 +75,7 @@ def read(root, key):
 def parse(key, content):
     meta, body = {}, content
     try:
-        if key.endswith((".yaml", ".yml")):
+        if key.lower().endswith((".yaml", ".yml")):
             obj = yaml.safe_load(content)
             meta = obj if isinstance(obj, dict) else {}
         elif content.startswith("---\n"):
@@ -93,9 +115,11 @@ def revision(db, key, content, reaffirm=False):
     return row
 
 
-def documents(db, root, valid_checkpoints, before=None):
+def documents(db, root, valid_checkpoints, before=None, prefixes=None, full_text=False):
     for key in files(root):
-        if key.startswith(("prompts/", "memory/drafts/")):
+        if (prefixes and not key.startswith(prefixes)) or key.startswith(
+            ("prompts/", "memory/drafts/")
+        ):
             continue
         content = read(root, key)
         meta, body = parse(key, content)
@@ -105,7 +129,9 @@ def documents(db, root, valid_checkpoints, before=None):
             row = revision(db, key, content)
             if row and (row.stale or (before is not None and row.through_sequence >= before)):
                 continue
-        yield key, meta, body, hashlib.sha256(content.encode("utf-8")).hexdigest()
+        yield key, meta, content if full_text else body, hashlib.sha256(
+            content.encode("utf-8")
+        ).hexdigest()
 
 
 def prompt(root, name):

@@ -18,7 +18,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-dev.ps1
 
 ## 配置与文件
 所有项目共用后端模型和总结设置，进度、正文和文件按项目隔离。设置页提交新 API Key 后仅显示配置状态，留空保留原值。要清除密钥可退出服务，在 backend/.env 清空该行。模型名称取自配置；Gemini 初始留空，填写账户可用的 ID。改动数据目录会切换项目根路径。要搬迁小说，先停服务，复制整个 projects 文件夹到新根目录，再修改 DATA_DIR。
-每个项目的 prompts 下有 system、style、generate、rewrite 和 summary 五个 Markdown 模板。可在「记忆库 → 提示词」编辑。根目录 prompts 用于创建新项目。
+每个项目的 prompts 下有 system、style、generate、rewrite 和 summary 五个 Markdown 模板。可在「Prompt 管理」编辑。根目录 prompts 用于创建新项目。
 memory/characters、organizations、locations 以文件名或 YAML 的 name 精确匹配。例如创建 memory/characters/夏柔.yaml 并保存以下内容。
 ```yaml
 name: 夏柔
@@ -45,3 +45,14 @@ npm.cmd run test:unit --prefix frontend -- --run
 npm.cmd run build --prefix frontend
 ```
 默认测试使用临时项目与模型替身，SDK 适配测试使用回环 HTTP 服务。要验证实际 CPU 中文检索，先缓存默认模型，在同一 PowerShell 设置 $env:TALETHREAD_TEST_LOCAL_MODEL='1' 后再次运行后端测试。在线 Gemini 与 DeepSeek 请求由设置页中配置的账户提供。
+
+## 升级已有作品与调试检索
+
+1. 升级前可按上节停服备份。启动后选择作品。已有设定和历史文件可保持原位置，本次升级无需修改 SQLite 表。
+2. 打开「模型与 API」。Gemini 和 DeepSeek 使用账户提供的模型 ID，可以先测试当前输入，再保存。留空的 Key 沿用已保存值。测试会调用一次简短的在线请求。
+3. 使用 Ollama 时先安装并启动本机 Ollama，在 PowerShell 执行 ollama pull qwen3-embedding:0.6b 下载模型。在设置中选 Ollama，填写对应模型名和本机服务地址，测试成功后保存。Sentence Transformers 用户可以继续使用原模型。
+4. 在「人物设定」等入口选择目录或文件，可以创建多级目录、编辑或归档文件。人物的 aliases 与 keywords 均可触发全卡读取。事件文件可用 Markdown 开头的 YAML 填写 characters、organizations、locations、event_type 名称列表。
+5. 「工作室设置 → RAG 参数」按作品保存。先用历史文件预览切块，再保存参数。「RAG Studio → Overview」重建索引。旧格式活动索引会提示重建。新集合验证成功后切换，构建失败时旧清单保留。
+6. 在 Query Playground 输入粗纲，查看候选数、排名、原文、距离和过滤原因。Chunk Browser 和 Metadata Explorer 支持分页、来源筛选和打开原文件。Cosine Distance 越小越接近。更改文件后重建可纳入新内容。
+
+如果本机使用 HTTP 代理，运行 SDK 本地回环测试前可设置 $env:NO_PROXY='localhost,127.0.0.1'。

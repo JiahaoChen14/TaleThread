@@ -125,7 +125,7 @@ summary:focus-visible {
 .rail nav a:hover {
   background: #2b463c;
 }
-.rail nav a.router-link-exact-active {
+.rail nav a.selected {
   background: #dce7d7;
   color: #214335;
   font-weight: 600;
@@ -683,5 +683,54 @@ pre {
   }
   .project-select {
     max-width: 160px;
+  }
+}
+
+.rail nav {
+  overflow: auto;
+  min-height: 0;
+}
+.rail nav a {
+  white-space: nowrap;
+  padding-block: 8px;
+}
+.panel select {
+  color: inherit;
+  border: 1px solid var(--border);
+  background: #fffefa;
+  padding: 8px;
+  border-radius: 5px;
+  max-width: 100%;
+}
+.panel dl {
+  display: grid;
+  grid-template-columns: minmax(9em, auto) 1fr;
+  gap: 8px 20px;
+}
+.panel dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.panel th,
+.panel td {
+  text-align: left;
+  vertical-align: top;
+  padding: 4px 10px;
+  overflow-wrap: anywhere;
+}
+.panel table {
+  width: 100%;
+  table-layout: fixed;
+}
+.panel .el-button + small {
+  margin-left: 8px;
+}
+.rail nav small {
+  color: #acbdaf;
+  padding: 10px 12px 2px;
+}
+@media (max-width: 760px) {
+  .rail nav small {
+    display: none;
   }
 }

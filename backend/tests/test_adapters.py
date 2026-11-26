@@ -10,6 +10,25 @@ def test_official_sdks_against_local_http_stub():
     received = []
 
     class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            model = {
+                "name": "models/unit",
+                "temperature": 1,
+                "maxTemperature": 2,
+                "topP": 1,
+                "topK": 40,
+            }
+            body = (
+                {"data": [{"id": "unit", "object": "model", "created": 0, "owned_by": "local"}]}
+                if self.path.endswith("/models")
+                else model
+            )
+            data = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(data)
+
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             received.append((self.path, payload))
@@ -58,6 +77,11 @@ def test_official_sdks_against_local_http_stub():
                     "summary_base_url": base,
                     "generation_model": "unit",
                     "summary_model": "unit",
+                    "generation_temperature": 0.5,
+                    "generation_top_p": 0.9,
+                    "generation_top_k": 6,
+                    "summary_temperature": 0.3,
+                    "summary_top_p": 0.8,
                     "generation_api_key": "local-test",
                     "summary_api_key": "local-test",
                 }
@@ -65,6 +89,13 @@ def test_official_sdks_against_local_http_stub():
             assert providers.generate(cfg, "测试粗纲") == "本地测试正文"
             assert providers.summarize(cfg, "有效轮次") == "本地测试总结"
             assert received[0][1]["contents"][0]["parts"][0]["text"] == "测试粗纲"
+            assert received[0][1]["generationConfig"] == {
+                "temperature": 0.5,
+                "topP": 0.9,
+                "topK": 6,
+            }
+            assert received[1][1]["temperature"] == 0.3 and received[1][1]["top_p"] == 0.8
+            assert "top_k" not in received[1][1]
             assert received[1][1]["messages"][0]["content"] == "有效轮次"
         finally:
             server.shutdown()

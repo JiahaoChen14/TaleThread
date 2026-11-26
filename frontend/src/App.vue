@@ -11,16 +11,23 @@ import {
   Reading,
   FolderOpened,
 } from '@element-plus/icons-vue'
-import { useStudio } from './lib'
+import ProviderErrorDetails from './ProviderErrorDetails.vue'
+import { useStudio, groups } from './lib'
 const store = useStudio(),
   route = useRoute(),
   router = useRouter()
 const nav = [
   { path: '/', label: '写作台', icon: EditPen },
   { path: '/history', label: '创作历史', icon: Clock },
-  { path: '/memory', label: '记忆库', icon: Collection },
+  ...Object.entries(groups).map(([key, label]) => ({
+    path: '/memory?group=' + key,
+    label,
+    icon: Collection,
+  })),
+  { path: '/rag', label: 'RAG Studio', icon: Collection },
   { path: '/settings', label: '工作室设置', icon: Setting },
 ]
+
 const dialog = ref(false),
   name = ref(''),
   ready = ref(false)
@@ -90,9 +97,18 @@ async function add() {
         </button>
       </div>
       <nav>
-        <router-link v-for="n in nav" :key="n.path" :to="n.path"
-          ><el-icon><component :is="n.icon" /></el-icon>{{ n.label }}</router-link
-        >
+        <template v-for="n in nav" :key="n.path"
+          ><small v-if="n.path === '/'">创作</small
+          ><small v-if="n.path === '/memory?group=memory/world'">小说设定</small
+          ><small v-if="n.path === '/rag'">开发工具</small
+          ><small v-if="n.path === '/settings'">设置</small
+          ><router-link
+            :to="n.path"
+            exact-active-class=""
+            :class="{ selected: route.fullPath === n.path }"
+            ><el-icon><component :is="n.icon" /></el-icon>{{ n.label }}</router-link
+          >
+        </template>
       </nav>
       <div class="rail-bottom">
         <span class="dot" :class="{ on: store.online }"></span
@@ -105,6 +121,7 @@ async function add() {
         ><strong>{{ route.meta.title }}</strong
         ><small v-if="store.busy">{{ store.busy }}…</small>
       </header>
+      <ProviderErrorDetails />
       <main v-if="ready"><router-view :key="store.pid + route.fullPath" /></main>
       <div v-else class="panel">
         <p>{{ store.busy ? '正在打开工作室…' : '暂时无法连接本地后端。' }}</p>

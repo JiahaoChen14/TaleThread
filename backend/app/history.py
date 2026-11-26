@@ -72,7 +72,7 @@ def summarize(root):
             raise
 
 
-def auto_summary(root):
+def auto_summary(root, debug=None):
     cfg = config()
     if cfg.auto_summary:
         with locks[root]:
@@ -82,6 +82,8 @@ def auto_summary(root):
                 try:
                     summarize(root)
                 except HTTPException as exc:
+                    if debug is not None and isinstance(exc, providers.ProviderError):
+                        debug.update(exc.debug)
                     return "自动总结未完成：" + str(exc.detail)
                 except OSError:
                     return "自动总结文件写入失败，请检查数据目录后手动重试"

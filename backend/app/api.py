@@ -42,6 +42,7 @@ class VersionInfo(Record):
 class Detail(TurnInfo):
     versions: list[VersionInfo]
     warning: str = ""
+    debug_detail: dict | None = None
 
 
 class CreateTurn(BaseModel):
@@ -112,7 +113,9 @@ def save(root, turn_id, kind, value, expected):
         writing.append(db, root, turn, kind, value)
         result = detail(db, turn)
     if first:
-        result.warning = auto_summary(root)
+        debug = {}
+        result.warning = auto_summary(root, debug)
+        result.debug_detail = debug or None
     return result
 
 

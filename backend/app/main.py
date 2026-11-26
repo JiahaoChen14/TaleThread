@@ -27,6 +27,14 @@ async def same_origin(request: Request, call_next):
     return await call_next(request)
 
 
+from .providers import ProviderError
+
+
+@app.exception_handler(ProviderError)
+async def provider_error(request, exc):
+    return JSONResponse({"detail": exc.detail, "debug_detail": exc.debug}, exc.status_code)
+
+
 @app.exception_handler(RequestValidationError)
 async def invalid(request, exc):
     # Validation input may contain an API key. Only expose field names.
@@ -91,8 +99,61 @@ def settings_update(body: Config, project_id: str = "default") -> PublicConfig:
             if exc.status_code != 404:
                 raise
         else:
-            result.warning = auto_summary(root)
+            debug = {}
+            result.warning = auto_summary(root, debug)
+            if debug:
+                return JSONResponse({**result.model_dump(mode="json"), "debug_detail": debug})
     return result
+
+
+@app.post("/api/settings/test/{provider}")
+def test_connection(provider: str, body: dict):
+    from time import perf_counter
+    from . import providers, rag
+
+    start = perf_counter()
+    saved = config()
+    from pydantic import ValidationError
+
+    prefix = {"gemini": "generation_", "deepseek": "summary_", "embedding": "embedding_"}.get(
+        provider
+    )
+    if not prefix:
+        raise HTTPException(404, "未知模型用途")
+    fields = {
+        k: v
+        for k, v in body.items()
+        if k.startswith(prefix) or (provider == "embedding" and k == "ollama_base_url")
+    }
+    if not fields.get(prefix + "api_key"):
+        fields.pop(prefix + "api_key", None)
+    try:
+        body = Config.model_validate({**saved.model_dump(), **fields})
+    except ValidationError as exc:
+        raise HTTPException(
+            422, "请检查模型设置 " + ", ".join(str(e["loc"][-1]) for e in exc.errors())
+        ) from None
+    capabilities = {}
+    if provider == "gemini" and not body.generation_api_key.get_secret_value():
+        raise HTTPException(409, "请填写 Gemini API Key")
+    dimension = None
+    if provider == "gemini":
+        providers.generate(body, "只回复 OK", capabilities)
+        model = body.generation_model
+    elif provider == "deepseek":
+        providers.summarize(body, "将“今天晴天”总结为一个词")
+        model = body.summary_model
+    elif provider == "embedding":
+        dimension = len(rag.embed(["连接测试"], body)[0])
+        model = body.embedding_model
+    else:
+        raise HTTPException(404, "未知模型用途")
+    return dict(
+        model=model,
+        capabilities=capabilities,
+        latency_ms=round((perf_counter() - start) * 1000),
+        dimension=dimension,
+    )
 
 
 def serve_frontend():
@@ -102,7 +163,10 @@ def serve_frontend():
 
     @app.get("/{page:path}", include_in_schema=False)
     def spa(page: str):
-        if page not in {"", "history", "memory", "settings"} or not (dist / "index.html").exists():
+        if (
+            page not in {"", "history", "memory", "rag", "settings"}
+            or not (dist / "index.html").exists()
+        ):
             raise HTTPException(404, "页面不存在")
         return FileResponse(dist / "index.html")
 

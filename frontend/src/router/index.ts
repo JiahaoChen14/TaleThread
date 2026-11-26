@@ -9,6 +9,11 @@ const router = createRouter({
       component: () => import('../views/History.vue'),
       meta: { title: '创作历史' },
     },
+    {
+      path: '/rag',
+      component: () => import('../views/RagStudio.vue'),
+      meta: { title: 'RAG Studio' },
+    },
     { path: '/memory', component: () => import('../views/Memory.vue'), meta: { title: '记忆库' } },
     {
       path: '/settings',

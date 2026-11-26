@@ -10,7 +10,7 @@ def budget_sections(required, sections, token_budget):
     limit = token_budget
     used = sum(len(value) for value in required.values())
     if used > limit:
-        raise HTTPException(422, "大纲和固定提示词超过预算，请增大 Token 预算")
+        raise HTTPException(422, "大纲、提示词和匹配的完整设定超过预算，请增大 Token 预算")
     result = dict(required)
     remaining = limit - used
     nonempty = [(k, v) for k, v in sections.items() if v]
@@ -38,16 +38,30 @@ def build_context(db, root, sequence, outline, cfg, hits=()):
         )
     )
     world, entities = [], []
-    for key, meta, body, _ in documents(db, root, valid, sequence):
-        folder = key.split("/")[-2]
+    for key, meta, body, _ in documents(
+        db,
+        root,
+        valid,
+        sequence,
+        prefixes=(
+            "memory/world/",
+            "memory/characters/",
+            "memory/organizations/",
+            "memory/locations/",
+            "worldbook/",
+        ),
+        full_text=True,
+    ):
+        folder = key.split("/")[1] if key.startswith("memory/") else "worldbook"
         name = str(meta.get("name") or PurePosixPath(key).stem)
-        words = meta.get("keywords", [])
-        if isinstance(words, str):
-            words = [words]
+        words = []
+        for field in ("aliases", "keywords"):
+            values = meta.get(field, [])
+            words.extend(values if isinstance(values, list) else [values])
         if folder == "world":
             world.append(f"[{key}]\n{body}")
         elif folder in {"characters", "organizations", "locations", "worldbook"} and any(
-            str(w) and str(w) in outline for w in [name, *(words if isinstance(words, list) else [])]
+            str(w) and str(w) in outline for w in [name, PurePosixPath(key).stem, *words]
         ):
             entities.append(f"[{key}]\n{body}")
     recent = list(
@@ -56,16 +70,19 @@ def build_context(db, root, sequence, outline, cfg, hits=()):
             .join(Generation, Generation.id == Turn.selected_generation_id)
             .where(Turn.status == "active", Turn.sequence < sequence)
             .order_by(Turn.sequence.desc())
-            .limit(3)
+            .limit(cfg.recent_turns)
         )
     )
+    for label, cards in (("世界观", world), ("相关设定与状态", entities)):
+        if cards:
+            fixed[label] = "\n".join(cards)
     sections = {
-        "世界观": "\n".join(world),
-        "相关设定与状态": "\n".join(entities),
-        "最近剧情": "\n".join(f"第 {n} 轮\n{body}" for n, body in reversed(recent)),
         "检索记忆": "\n\n".join(f"[{h['source_file']}]\n{h['text']}" for h in hits),
+        "最近剧情": "\n".join(f"第 {n} 轮\n{body}" for n, body in reversed(recent)),
     }
-    return budget_sections(fixed, sections, cfg.token_budget)
+    snapshot = budget_sections(fixed, sections, cfg.token_budget)
+    snapshot["当前粗纲"] = snapshot.pop("当前粗纲")
+    return snapshot
 
 
 def render(snapshot):

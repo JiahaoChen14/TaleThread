@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RagSettings from './RagSettings.vue'
 import { onMounted, ref, watch } from 'vue'
 import {
   ElButton,
@@ -9,7 +10,7 @@ import {
   ElSwitch,
   ElMessage,
 } from 'element-plus'
-import { useStudio, fmtDate, type Progress, type Settings, type Summary } from '../lib'
+import { useStudio, debugDetail, fmtDate, type Progress, type Settings, type Summary } from '../lib'
 const s = useStudio(),
   form = ref<Settings>(),
   generationApiKey = ref(''),
@@ -23,7 +24,9 @@ watch(
   () => {
     s.dirty =
       !!baseline.value &&
-      (JSON.stringify(form.value) !== baseline.value || !!generationApiKey.value || !!summaryApiKey.value)
+      (JSON.stringify(form.value) !== baseline.value ||
+        !!generationApiKey.value ||
+        !!summaryApiKey.value)
   },
   { deep: true, flush: 'sync' },
 )
@@ -41,7 +44,8 @@ onMounted(() => s.run('读取设置', init))
 async function save() {
   if (!form.value) return
   await s.run('保存设置', async () => {
-    const { generation_configured, summary_configured, warning, ...fields } = form.value!
+    const { generation_configured, summary_configured, warning, debug_detail, ...fields } =
+      form.value!
     const cfg = await s.api<Settings>('/settings', 'PUT', {
       ...fields,
       generation_api_key: generationApiKey.value,
@@ -51,8 +55,57 @@ async function save() {
     generationApiKey.value = ''
     summaryApiKey.value = ''
     await init()
+    if (cfg.debug_detail) debugDetail.value = cfg.debug_detail
     if (cfg.warning) ElMessage.warning(cfg.warning)
     else ElMessage.success('设置已保存')
+  })
+}
+const geminiCaps = ref<Record<string, boolean>>({})
+watch(
+  () => [form.value?.generation_model, form.value?.generation_base_url, generationApiKey.value],
+  () => {
+    geminiCaps.value = {}
+  },
+)
+const tests = ref<Record<string, string>>({})
+async function probe(provider: string) {
+  if (!form.value) return
+  await s.run('测试连接', async () => {
+    const { generation_configured, summary_configured, warning, debug_detail, ...fields } =
+      form.value!
+    tests.value[provider] = '测试中…'
+    const start = performance.now()
+    try {
+      const r = await s.api<{
+        model: string
+        latency_ms: number
+        dimension: number | null
+        capabilities: Record<string, boolean>
+      }>('/settings/test/' + provider, 'POST', {
+        ...fields,
+        generation_api_key: generationApiKey.value,
+        summary_api_key: summaryApiKey.value,
+      })
+      if (provider === 'gemini') geminiCaps.value = r.capabilities
+      tests.value[provider] =
+        r.model +
+        ' · 成功 · ' +
+        r.latency_ms +
+        ' ms' +
+        (r.dimension ? ' · ' + r.dimension + ' 维' : '')
+    } catch (e) {
+      tests.value[provider] =
+        (provider === 'gemini'
+          ? fields.generation_model
+          : provider === 'deepseek'
+            ? fields.summary_model
+            : fields.embedding_model) +
+        ' · 失败 · ' +
+        Math.round(performance.now() - start) +
+        ' ms · ' +
+        (e as Error).message
+      throw e
+    }
   })
 }
 </script>
@@ -62,15 +115,23 @@ async function save() {
   </div>
   <div class="view-tabs">
     <button
-      v-for="(title, k) in { models: '模型与存储', summary: '剧情总结' }"
+      v-for="(title, k) in {
+        models: '模型与 API',
+        sampling: '生成参数',
+        rag: 'RAG 参数',
+        summary: '自动总结',
+        storage: '上下文与存储',
+      }"
       :key="k"
       :class="{ active: tab === k }"
+      :disabled="!!s.busy"
       @click="tab = k"
     >
       {{ title }}
     </button>
   </div>
-  <form v-if="form" @submit.prevent="save">
+  <RagSettings v-if="tab === 'rag'" />
+  <form v-else-if="form" @submit.prevent="save">
     <div v-if="tab === 'models'" class="settings-grid">
       <section class="panel">
         <div class="panel-head">
@@ -89,6 +150,8 @@ async function save() {
             v-model="form.generation_model"
             placeholder="用于生成正文的模型 ID" /></label
         ><label>Base URL<el-input v-model="form.generation_base_url" /></label>
+        <el-button :disabled="!!s.busy" @click="probe('gemini')">测试连接</el-button
+        ><small>{{ tests.gemini || '未测试' }}</small>
       </section>
       <section class="panel">
         <div class="panel-head">
@@ -104,16 +167,88 @@ async function save() {
             placeholder="输入新密钥，留空保留原值" /></label
         ><label>模型名称<el-input v-model="form.summary_model" /></label
         ><label>Base URL<el-input v-model="form.summary_base_url" /></label>
+        <el-button :disabled="!!s.busy" @click="probe('deepseek')">测试连接</el-button
+        ><small>{{ tests.deepseek || '未测试' }}</small>
       </section>
       <section class="panel">
         <h2>本地 Embedding</h2>
+        <label
+          >Provider<el-select v-model="form.embedding_provider"
+            ><el-option label="Ollama" value="ollama" /><el-option
+              label="Sentence Transformers"
+              value="sentence_transformer" /></el-select
+        ></label>
+        <label v-if="form.embedding_provider === 'ollama'"
+          >Ollama Base URL<el-input v-model="form.ollama_base_url"
+        /></label>
         <label>模型名称或本地模型目录<el-input v-model="form.embedding_model" /></label
-        ><label
+        ><label v-if="form.embedding_provider !== 'ollama'"
           >推理设备<el-select v-model="form.embedding_device"
             ><el-option label="CPU" value="cpu" /><el-option label="CUDA" value="cuda" /></el-select
         ></label>
+        <el-button :disabled="!!s.busy" @click="probe('embedding')">测试连接</el-button
+        ><small>{{ tests.embedding || '未测试' }}</small>
+      </section>
+    </div>
+    <div v-else-if="tab === 'sampling'" class="settings-grid">
+      <section class="panel">
+        <h2>Gemini</h2>
+        <label
+          >Temperature<el-input-number
+            v-model="form.generation_temperature"
+            :step="0.05" :precision="2"
+            :disabled="geminiCaps.temperature === false"
+            :min="0"
+            :max="2"
+        /></label>
+        <label
+          >Top P<el-input-number
+            v-model="form.generation_top_p"
+            :disabled="geminiCaps.top_p === false"
+            :min="0"
+            :max="1"
+        /></label>
+        <label
+          >Generation Top-K<el-input-number
+            v-model="form.generation_top_k"
+            :disabled="geminiCaps.top_k === false"
+            :min="1"
+            :precision="0"
+        /></label>
+        <p class="hint">留空使用模型默认值。测试 Gemini 连接后会禁用模型未公布的参数。</p>
       </section>
       <section class="panel">
+        <h2>DeepSeek</h2>
+        <label
+          >Temperature<el-input-number
+            v-model="form.summary_temperature"
+            :step="0.05" :precision="2"
+            :disabled="
+              ['deepseek-reasoner', 'deepseek-v4-pro', 'deepseek-flash'].includes(
+                form.summary_model,
+              )
+            "
+            :min="0"
+            :max="2"
+        /></label>
+        <label
+          >Top P<el-input-number
+            v-model="form.summary_top_p"
+            :disabled="['deepseek-reasoner', 'deepseek-v4-pro'].includes(form.summary_model)"
+            :min="form.summary_model === 'deepseek-flash' ? 0.95 : 0.000001"
+            :max="1"
+        /></label>
+        <p class="hint">
+          Chat Completions 未提供生成 Top-K。思考模式下，flash 支持 0.95–1 的 Top P，v4-pro 与
+          reasoner 使用模型默认采样。
+        </p>
+      </section>
+    </div>
+    <div v-else-if="tab === 'storage'" class="settings-grid">
+      <section class="panel">
+        <label
+          >最近剧情轮数<el-input-number v-model="form.recent_turns" :min="0" :max="100"
+        /></label>
         <h2>上下文与存储</h2>
         <label
           >输入 Token 预算（字符估算）<el-input-number

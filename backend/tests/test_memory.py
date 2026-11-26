@@ -5,7 +5,11 @@ from test_writing import create
 
 
 def save(c, key, data):
-    return c.put("/api/memory/files/" + key, json={"content": data})
+    url = "/api/memory/files/" + key
+    current = c.get(url)
+    return c.put(
+        url, json={"content": data, "expected_hash": current.json().get("fingerprint", "")}
+    )
 
 
 @pytest.fixture
@@ -24,7 +28,9 @@ def test_real_chroma_atomic_switch(client, embeddings, monkeypatch):
     assert s["documents"] == 1 and s["chunks"] == 2, s
 
     def query():
-        return client.post("/api/rag/search", json={"query": "灯塔", "document_type": "events"}).json()
+        return client.post(
+            "/api/rag/search", json={"query": "灯塔", "document_type": "events"}
+        ).json()
 
     assert query()[0]["source_file"] == key
     t = create(client, "夏柔去灯塔")
