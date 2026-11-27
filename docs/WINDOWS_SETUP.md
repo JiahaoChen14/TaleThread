@@ -11,7 +11,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1
 ```
-脚本先执行类型检查和 Vite 构建，随后运行单进程 Uvicorn，入口 http://127.0.0.1:8000 。停止使用 Ctrl+C。开发阶段运行下方脚本，访问 Vite 打印的本机地址。默认 5173，如占用会顺延；/api 代理至 8000。两个模式请分别运行。
+脚本先执行类型检查和 Vite 构建，随后运行单进程 Uvicorn，入口 http://127.0.0.1:18080 。停止使用 Ctrl+C。开发阶段运行下方脚本，访问 Vite 打印的本机地址。默认 5173，如占用会顺延；/api 代理至 18080。两个模式请分别运行。
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-dev.ps1
 ```

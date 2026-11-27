@@ -7,7 +7,7 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1
 ```
-打开 http://127.0.0.1:8000 。设置页填写 Gemini 密钥与账户可用的模型名，按需配置 DeepSeek。密钥保存在 backend/.env，API 仅读取配置状态。开发模式使用 scripts/start-dev.ps1。
+打开 http://127.0.0.1:18080 。设置页填写 Gemini 密钥与账户可用的模型名，按需配置 DeepSeek。密钥保存在 backend/.env，API 仅读取配置状态。开发模式使用 scripts/start-dev.ps1。
 
 ## 第一次写作
 1. 在「写作台」填写粗纲，点击「生成正文」。成功后保存并选用 V1。首次生成失败时可在原轮重试。

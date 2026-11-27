@@ -4,6 +4,8 @@ import { useRoute } from 'vue-router'
 import { ElButton, ElInput, ElSelect, ElOption, ElDialog, ElTree, ElIcon, ElMessage } from 'element-plus'
 import { EditPen, MagicStick, Notebook, Plus, Tickets } from '@element-plus/icons-vue'
 import { count, fmtDate, groups, kindName, num, useStudio, type Detail, type Turn } from '../lib'
+import CharacterState from './CharacterState.vue'
+const attributeDirty = ref(false)
 const s = useStudio(),
   route = useRoute()
 const turn = ref<Detail>(),
@@ -60,17 +62,18 @@ async function openPicker() {
   })
 }
 watch(
-  [outline, body, revision],
+  [outline, body, revision, attributeDirty],
   () => {
     s.dirty =
       outline.value !== (turn.value?.outline || '') ||
       body.value !== (selected.value?.output_text || '') ||
-      !!revision.value
+      !!revision.value || attributeDirty.value
   },
   { flush: 'sync' },
 )
 function show(d: Detail) {
   pickerOpen.value = false
+  attributeDirty.value = false
   turn.value = d
   outline.value = d.outline
   body.value = selected.value?.output_text || ''
@@ -102,6 +105,7 @@ function fresh() {
   if (!s.permitDiscard()) return
   pickerOpen.value = false
   attached.value = []
+  attributeDirty.value = false
   turn.value = undefined
   outline.value = ''
   body.value = ''
@@ -111,7 +115,7 @@ function fresh() {
   s.dirty = false
 }
 async function generate() {
-  if (body.value !== (selected.value?.output_text || '') && !s.permitDiscard()) return
+  if ((attributeDirty.value || body.value !== (selected.value?.output_text || '')) && !s.permitDiscard()) return
   await action('正在生成正文', async () => {
     if (!turn.value) {
       const t = await s.api<Turn>('/turns', 'POST', { outline: outline.value })
@@ -129,7 +133,7 @@ async function generate() {
   })
 }
 async function update(op: string, data: Record<string, string>, label: string) {
-  if (!turn.value) return
+  if (!turn.value || (op !== 'select-version' && attributeDirty.value && !s.permitDiscard())) return
   await action(label, async () => {
     show(
       await s.api<Detail>('/turns/' + turn.value!.id + '/' + op, 'POST', {
@@ -163,7 +167,7 @@ function switchVersion(id: string) {
           <button :class="{ active: tab === 'text' }" @click="tab = 'text'">正文</button
           ><button :class="{ active: tab === 'sources' }" @click="tab = 'sources'">
             引用记忆 <small>{{ remembered.length }}</small></button
-          ><el-select
+          ><button v-if="selected && turn?.status==='active'" :class="{active:tab==='attributes'}" @click="tab='attributes'">角色属性</button><el-select
             v-if="selected"
             aria-label="有效版本"
             :model-value="selected.id"
@@ -177,6 +181,7 @@ function switchVersion(id: string) {
               :label="'V' + v.version + ' · ' + kindName[v.kind]"
           /></el-select>
         </div>
+        <CharacterState v-if="selected && turn?.status==='active' && (tab==='attributes'||attributeDirty)" v-show="tab==='attributes'" :key="selected.id" :generation="selected.id" :sequence="turn.sequence" :snapshot="selected.context_snapshot" :loaded="(report?.snapshot_sources || report?.selected || []).flatMap(item=>item.character_id?[item.character_id]:[])" @dirty="attributeDirty=$event" />
         <template v-if="tab === 'text'">
           <textarea
             v-if="selected"
@@ -195,7 +200,7 @@ function switchVersion(id: string) {
             <p>写下剧情粗纲，生成这一轮的小说正文。</p>
           </div>
         </template>
-        <div v-else class="sources">
+        <div v-else-if="tab==='sources'" class="sources">
           <section v-if="report">
             <h3>上下文使用报告</h3>
             <p>输入 {{ report.input_token_count }} / {{ report.token_budget }} Token

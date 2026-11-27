@@ -124,6 +124,10 @@ def rename_folder(key: str, item: FileInfo, root: ProjectPath):
                         if db.get(MemoryRevision, new_key):
                             raise HTTPException(409, "目标路径包含历史记录")
                         row.path = new_key
+                from .storage import CharacterProfile
+                for profile in db.scalars(select(CharacterProfile).where(~CharacterProfile.archived)):
+                    if profile.path.startswith(key + '/'):
+                        profile.path = item.path + profile.path[len(key):]
                 if key.startswith("memory/drafts/"):
                     for checkpoint in db.scalars(select(Checkpoint)):
                         if checkpoint.draft_file.startswith(key + "/"):
@@ -179,10 +183,49 @@ def put_file(file_id: str, item: PutFile, root: ProjectPath) -> FileContent:
         if len(item.content.encode("utf-8")) > 4_000_000:
             raise HTTPException(413, "单个文件超过 4 MB")
         parse(file_id, item.content)
-        atomic_text(path, item.content)
+        from .character_state import PREFIX, file_key, sync
+        from .storage import CharacterProfile
+        from sqlalchemy import select
         with transaction(root) as db:
+            profile = None
+            if file_id.startswith(PREFIX):
+                sync(db, root)
+                profile = db.scalar(select(CharacterProfile).where(
+                    CharacterProfile.path == file_id, ~CharacterProfile.archived))
+            atomic_text(path, item.content)
+            if profile:
+                profile.file_key = file_key(path)
             revision(db, file_id, item.content, reaffirm=True)
         return get_file(file_id, root)
+
+
+@router.patch("/memory/files/{file_id:path}")
+def rename_character(file_id: str, item: FileInfo, root: ProjectPath):
+    from .character_state import PREFIX, sync
+    from .storage import MemoryRevision
+
+    with locks[root]:
+        src, dst = file_path(root, file_id), file_path(root, item.path)
+        if not file_id.startswith(PREFIX) or src.parent != dst.parent or not src.is_file() or dst.exists():
+            raise HTTPException(409, "人物文件路径无效或名称冲突")
+        moved = False
+        try:
+            with transaction(root) as db:
+                if db.get(MemoryRevision, item.path):
+                    raise HTTPException(409, "目标文件名已有记忆修订记录")
+                parse(item.path, read(root, file_id))
+                row = db.get(MemoryRevision, file_id)
+                if row:
+                    row.path = item.path
+                sync(db, root)
+                src.rename(dst)
+                moved = True
+                sync(db, root)
+        except Exception:
+            if moved:
+                dst.rename(src)
+            raise
+    return item
 
 
 @router.delete("/memory/files/{file_id:path}")
@@ -195,7 +238,17 @@ def archive_file(file_id: str, root: ProjectPath) -> FileInfo:
             raise HTTPException(404, "文件不存在")
         dst = confined(root, "archive", uuid4().hex, file_id)
         dst.parent.mkdir(parents=True, exist_ok=True)
-        path.replace(dst)
+        from sqlalchemy import update
+        from .storage import CharacterProfile
+        with transaction(root) as db:
+            db.execute(update(CharacterProfile).where(CharacterProfile.path == file_id,
+                       ~CharacterProfile.archived).values(archived=True))
+            path.replace(dst)
+            try:
+                db.commit()
+            except Exception:
+                dst.replace(path)
+                raise
         return FileInfo(path=dst.relative_to(root).as_posix())
 
 

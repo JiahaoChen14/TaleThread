@@ -83,6 +83,27 @@ def append(db, root, turn, kind, value, setting_files=()):
             raise HTTPException(409, "请先生成正文")
         snapshot = json.loads(parent.context_snapshot)
         if kind == "rewrite":
+            from .character_state import legacy_settings, sections
+            origin = parent
+            while origin.kind == "edit" and origin.parent_id:
+                origin = db.get(Generation, origin.parent_id)
+            prior = origin.context_report or {}
+            sources = [dict(item) for item in prior.get("snapshot_sources", prior.get("selected", []))]
+            settings = sorted((item for item in sources if item["category"] == "相关设定与状态"),
+                              key=lambda item: item["source"])
+            if not settings or not all("static_text" in item for item in settings):
+                settings = legacy_settings(db, root, snapshot, sources, origin.created_at)
+                if settings:
+                    sources = [s for s in sources if s["category"] != "相关设定与状态"] + settings
+            if settings:
+                ids = [item["character_id"] for item in settings if "character_id" in item]
+                blocks = sections(db, ids, turn.sequence - 1)
+                parts = []
+                for item in settings:
+                    part = item["static_text"] + blocks.get(item.get("character_id"), "")
+                    item["estimated_tokens"] = providers.estimate_tokens(part)
+                    parts.append(part)
+                snapshot["相关设定与状态"] = "\n\n".join(parts)
             note = value
             outline = parent.outline
             rewrite = prompt(root, "rewrite")
@@ -105,13 +126,8 @@ def append(db, root, turn, kind, value, setting_files=()):
                 unit.selected = True
             count, method = check_required(cfg, task, units, "重写完整请求")
             context_report = report(cfg, count, method, units)
-            origin = parent
-            while origin.kind == "edit" and origin.parent_id:
-                origin = db.get(Generation, origin.parent_id)
-            if origin.context_report:
-                context_report["snapshot_sources"] = origin.context_report.get(
-                    "snapshot_sources", origin.context_report["selected"]
-                )
+            if sources:
+                context_report["snapshot_sources"] = sources
         else:
             body, model = value, "manual"
     if context_report is not None:

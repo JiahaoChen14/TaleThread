@@ -15,6 +15,7 @@ export interface Turn {
   created_at: string
 }
 interface ContextItem {
+  character_id?: string
   source: string
   category?: string
   reason: string

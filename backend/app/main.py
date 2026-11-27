@@ -164,7 +164,7 @@ def serve_frontend():
     @app.get("/{page:path}", include_in_schema=False)
     def spa(page: str):
         if (
-            page not in {"", "history", "memory", "rag", "settings"}
+            page not in {"", "history", "memory", "characters", "rag", "settings"}
             or not (dist / "index.html").exists()
         ):
             raise HTTPException(404, "页面不存在")
@@ -172,10 +172,12 @@ def serve_frontend():
 
 
 from .api import router
+from .character_api import router as character_router
 from .history_api import router as history_router
 from .memory_api import router as memory_router
 
 app.include_router(router)
 app.include_router(history_router)
 app.include_router(memory_router)
+app.include_router(character_router)
 serve_frontend()

@@ -2,12 +2,14 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { useStudio } from '../lib'
 import Writing from '../views/Writing.vue'
 import History from '../views/History.vue'
+import CharacterState from '../views/CharacterState.vue'
 import RagStudio from '../views/RagStudio.vue'
 import Memory from '../views/Memory.vue'
 import Settings from '../views/Settings.vue'
 const router = createRouter({
   history: createWebHistory(),
   routes: [
+    { path: '/characters', component: CharacterState, meta: { title: '角色属性' } },
     { path: '/', component: Writing, meta: { title: '写作台' } },
     {
       path: '/history',

@@ -1,4 +1,15 @@
 # 数据模型与时间线
+
+每个项目在打开数据库时使用同一迁移事务创建以下角色属性表，并为 Generation 建立轮次与版本的联合唯一索引。
+
+|表|内容与约束|
+|---|---|
+|attribute_definitions|稳定 ID、项目内唯一名称、说明、显示顺序与启用状态|
+|character_profiles|人物 ID、文件路径、文件系统标识与归档状态。每个路径最多绑定一个活动人物|
+|character_initial_attributes|人物和属性为联合主键，值使用 JSON 保存。没有记录表示未配置|
+|character_attribute_changes|按正文版本、人物、属性和操作顺序唯一，外键校验版本所属轮次。保存原始 SET、DELTA 或 MULTIPLY 参数|
+
+修改初始值或选择其他正文版本后，下次查询即时回放，无需更新后续操作。失效版本和归档轮次保留操作参数。动态上下文来源保存在已有的 Generation.context_report JSON 中。
 项目 ID 是路径安全的标识，每个项目拥有自己的 database/novel.db。项目名通过项目清单保存。
 |实体|关键字段|约束|
 |---|---|---|

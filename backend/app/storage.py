@@ -9,7 +9,8 @@ from threading import RLock
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import JSON, ForeignKey, Index, UniqueConstraint, create_engine, event, text
+from sqlalchemy import (JSON, CheckConstraint, ForeignKey, ForeignKeyConstraint, Index,
+                        UniqueConstraint, create_engine, event, text)
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from .config import ROOT, atomic_text, config
@@ -58,6 +59,48 @@ class Generation(Base):
     model_name: Mapped[str]
     created_at: Mapped[str] = mapped_column(default=now)
     __table_args__ = (UniqueConstraint("turn_id", "version"),)
+
+
+class AttributeDefinition(Base):
+    __tablename__ = "attribute_definitions"
+    id: Mapped[str] = mapped_column(primary_key=True, default=uid)
+    name: Mapped[str] = mapped_column(unique=True)
+    description: Mapped[str] = mapped_column(default="")
+    sort_order: Mapped[int] = mapped_column(default=0)
+    enabled: Mapped[bool] = mapped_column(default=True)
+
+
+class CharacterProfile(Base):
+    __tablename__ = "character_profiles"
+    id: Mapped[str] = mapped_column(primary_key=True, default=uid)
+    path: Mapped[str]
+    file_key: Mapped[str]
+    archived: Mapped[bool] = mapped_column(default=False)
+    __table_args__ = (Index("live_character_path", "path", unique=True,
+                            sqlite_where=text("archived=0")),)
+
+
+class InitialAttribute(Base):
+    __tablename__ = "character_initial_attributes"
+    character_id: Mapped[str] = mapped_column(ForeignKey("character_profiles.id"), primary_key=True)
+    attribute_id: Mapped[str] = mapped_column(ForeignKey("attribute_definitions.id"), primary_key=True)
+    value: Mapped[object] = mapped_column(JSON)
+
+
+class AttributeChange(Base):
+    __tablename__ = "character_attribute_changes"
+    __table_args__ = (
+        ForeignKeyConstraint(['generation_id', 'turn_id'], ['generations.id', 'generations.turn_id']),
+        CheckConstraint("operation IN ('DELTA','MULTIPLY','SET')"),
+        CheckConstraint('operation_order >= 0'),
+    )
+    generation_id: Mapped[str] = mapped_column(ForeignKey("generations.id"), primary_key=True)
+    character_id: Mapped[str] = mapped_column(ForeignKey("character_profiles.id"), primary_key=True)
+    attribute_id: Mapped[str] = mapped_column(ForeignKey("attribute_definitions.id"), primary_key=True)
+    operation_order: Mapped[int] = mapped_column(primary_key=True)
+    turn_id: Mapped[str] = mapped_column(ForeignKey("turns.id"), index=True)
+    operation: Mapped[str]
+    value: Mapped[object] = mapped_column(JSON)
 
 
 class MemoryRevision(Base):
@@ -115,6 +158,7 @@ def engine(path: Path):
     with eng.begin() as conn:
         conn.exec_driver_sql("BEGIN IMMEDIATE")
         Base.metadata.create_all(conn)
+        conn.exec_driver_sql('CREATE UNIQUE INDEX IF NOT EXISTS generation_turn_pair ON generations(id, turn_id)')
         columns = conn.exec_driver_sql("PRAGMA table_info(generations)").mappings()
         if "context_report" not in {column["name"] for column in columns}:
             conn.exec_driver_sql("ALTER TABLE generations ADD COLUMN context_report JSON")

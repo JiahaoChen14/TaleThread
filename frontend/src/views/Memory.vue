@@ -119,6 +119,17 @@ async function save() {
     ElMessage.success('记忆文件已保存')
   })
 }
+async function renameCharacter() {
+  if (!s.permitDiscard()) return
+  const name = window.prompt('新文件名', key.value.split('/').at(-1))?.trim()
+  if (!name || name.includes('/') || name === key.value.split('/').at(-1)) return
+  const target = folder.value + '/' + name
+  await s.run('重命名人物文件', async () => {
+    await s.api(url(key.value), 'PATCH', {path: target})
+    await open(target)
+    await list()
+  })
+}
 function promote() {
   const text = content.value
   const base = filename.value
@@ -191,6 +202,7 @@ onMounted(() =>
           placeholder="输入 Markdown 或 YAML 内容…"
       /></label>
       <div class="actions">
+        <el-button v-if="key && category==='memory/characters'" @click="renameCharacter">重命名人物文件</el-button>
         <el-button type="primary" :disabled="!filename.trim() || !!s.busy" @click="save"
           >保存文件</el-button
         ><el-button v-if="key && category === 'memory/drafts'" @click="promote"

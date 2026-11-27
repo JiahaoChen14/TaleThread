@@ -24,6 +24,7 @@ const nav = [
     label,
     icon: Collection,
   })),
+  { path: '/characters', label: '角色属性', icon: Collection },
   { path: '/rag', label: 'RAG Studio', icon: Collection },
   { path: '/settings', label: '工作室设置', icon: Setting },
 ]

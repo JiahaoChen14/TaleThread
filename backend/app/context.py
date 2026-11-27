@@ -121,6 +121,21 @@ def build_context(db, root, sequence, outline, cfg, setting_files=()):
             )
     if pending_files:
         raise HTTPException(422, "所选设定文件在本轮不可用：" + "、".join(sorted(pending_files)))
+    from .character_state import PREFIX, sections, sync
+    from .storage import CharacterProfile
+    characters = [u for u in required if u.source.startswith(PREFIX)]
+    if characters:
+        sync(db, root)
+        profiles = {p.path: p.id for p in db.scalars(select(CharacterProfile).where(
+            ~CharacterProfile.archived, CharacterProfile.path.in_([u.source for u in characters])))}
+        blocks = sections(db, list(profiles.values()), sequence - 1)
+        for unit in required:
+            if unit.category == "相关设定与状态":
+                unit.metadata["static_text"] = unit.text
+                if unit.source in profiles:
+                    identifier = profiles[unit.source]
+                    unit.metadata["character_id"] = identifier
+                    unit.text += blocks[identifier]
     snapshot = assemble(required)
     label = (
         "P0 提示词与粗纲"
