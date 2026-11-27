@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 import yaml
 from .config import atomic_text, config
-from .files import documents, file_path, read, revision
+from .files import MEMORY_LINE, documents, file_path, parse, read, revision
 from .storage import Checkpoint, confined, locks, now, transaction
 
 
@@ -49,7 +49,8 @@ def embed(texts, cfg):
             res = httpx.post(
                 str(cfg.ollama_base_url).rstrip("/") + "/api/embed",
                 json={"model": cfg.embedding_model, "input": texts},
-                trust_env=cfg.ollama_base_url.host not in {"localhost", "127.0.0.1", "::1", "[::1]"},
+                trust_env=cfg.ollama_base_url.host
+                not in {"localhost", "127.0.0.1", "::1", "[::1]"},
                 timeout=120,
             )
             res.raise_for_status()
@@ -100,7 +101,7 @@ class RagSettings(BaseModel):
         return self
 
     def version(self):
-        return digest(f"history-v4/{self.chunk_size}/{self.overlap}/{self.strategy}")
+        return digest(f"history-v5/{self.chunk_size}/{self.overlap}/{self.strategy}")
 
 
 def preferences(root):
@@ -110,8 +111,58 @@ def preferences(root):
     )
 
 
+def memory_parts(line, match, size):
+    if len(line) <= size:
+        yield line
+        return
+    prefix = line[: match.start(2)]
+    part = ""
+    for sentence in re.split(r"(?<=[。！？!?])|(?<=\.)(?=\s)", match[2]):
+        if part and sentence and len(prefix + part + sentence) > size:
+            yield prefix + part
+            part = ""
+        part += sentence
+    if part:
+        yield prefix + part
+
+
+def chunk_records(key, body, prefs, offset=0, warnings=None):
+    lines = [(n, line) for n, line in enumerate(body.splitlines(), offset + 1) if line.strip()]
+    if any(MEMORY_LINE.fullmatch(line) for _, line in lines):
+        for n, line in lines:
+            match = MEMORY_LINE.fullmatch(line)
+            if match:
+                parts = memory_parts(line, match, prefs.chunk_size)
+            else:
+                if warnings is not None:
+                    warnings.append(f"{key}:{n} 记忆格式无效，使用旧格式切块")
+                parts = split_piece(line, prefs)
+            for part, text in enumerate(parts):
+                yield text, dict(
+                    memory_type=match[1] if match else "",
+                    line_index=n,
+                    memory_id=digest(f"{key}/{n}/{line}"),
+                    part_index=part,
+                )
+    else:
+        if warnings is not None and lines:
+            warnings.append(f"{key} 使用旧格式切块")
+            for n, line in lines:
+                if line.lstrip().startswith("- ["):
+                    warnings.append(f"{key}:{n} 非标准记忆行，已按旧格式处理")
+        for i, (text, n) in enumerate(legacy_chunks(key, body, prefs, offset)):
+            yield text, dict(
+                memory_type="", line_index=n, memory_id=digest(f"{key}/{i}/{text}"), part_index=0
+            )
+
+
 def chunks(key, body, prefs=None):
-    prefs = prefs or RagSettings()
+    for text, _ in chunk_records(key, body, prefs or RagSettings()):
+        yield text
+
+
+def legacy_chunks(key, body, prefs, offset):
+    yaml_lines = []
     group = key.split("/")[1]
     pieces = [body]
     if (
@@ -122,6 +173,11 @@ def chunks(key, body, prefs=None):
         obj = yaml.safe_load(body)
         entries = obj.get("events", []) if isinstance(obj, dict) else obj
         if isinstance(entries, list) and entries:
+            node = yaml.compose(body)
+            if isinstance(node, yaml.MappingNode):
+                node = next((v for k, v in node.value if k.value == "events"), None)
+            yaml_lines = ([item.start_mark.line + offset + 1 for item in node.value]
+                          if isinstance(node, yaml.SequenceNode) else [offset + 1] * len(entries))
             pieces = [yaml.safe_dump(e, allow_unicode=True, sort_keys=False) for e in entries]
     elif prefs.strategy == "event-aware" and group == "events":
         boundary = (
@@ -132,20 +188,36 @@ def chunks(key, body, prefs=None):
         pieces = re.split(boundary, body)
     elif prefs.strategy == "heading":
         pieces = re.split(r"(?m)(?=^#{1,6} )", body)
-    for piece in pieces:
-        remaining = piece.strip()
-        while remaining:
-            end = min(len(remaining), prefs.chunk_size)
-            if end < len(remaining) and prefs.strategy != "fixed":
-                boundaries = list(re.finditer(r"\n\s*\n", remaining[: end + 1]))
-                if boundaries and boundaries[-1].start() > prefs.overlap:
-                    end = boundaries[-1].start()
-            yield remaining[:end]
-            if end == len(remaining):
-                break
-            remaining = remaining[end - prefs.overlap :]
-            if prefs.strategy != "fixed" and not prefs.overlap:
-                remaining = remaining.lstrip()
+    line = offset + 1
+    for i, piece in enumerate(pieces):
+        start = previous = 0
+        chunk_line = line
+        for chunk in split_piece(piece, prefs):
+            if yaml_lines:
+                yield chunk, yaml_lines[i]
+            else:
+                position = piece.index(chunk, start)
+                chunk_line += piece.count("\n", previous, position)
+                previous = position
+                yield chunk, chunk_line
+                start = position + max(1, len(chunk) - prefs.overlap)
+        line += piece.count("\n")
+
+
+def split_piece(piece, prefs):
+    remaining = piece.strip()
+    while remaining:
+        end = min(len(remaining), prefs.chunk_size)
+        if end < len(remaining) and prefs.strategy != "fixed":
+            boundaries = list(re.finditer(r"\n\s*\n", remaining[: end + 1]))
+            if boundaries and boundaries[-1].start() > prefs.overlap:
+                end = boundaries[-1].start()
+        yield remaining[:end]
+        if end == len(remaining):
+            break
+        remaining = remaining[end - prefs.overlap :]
+        if prefs.strategy != "fixed" and not prefs.overlap:
+            remaining = remaining.lstrip()
 
 
 def valid_ids(db, before=None):
@@ -176,6 +248,7 @@ def rebuild(root):
             )
             count, sources = 0, 0
             batch = []
+            warnings = []
             dimension = 0
 
             def flush():
@@ -183,7 +256,14 @@ def rebuild(root):
                 texts = [t for t, m in batch]
                 metas = [m for t, m in batch]
                 inputs = [
-                    " ".join([m["entity_name"], *(m[k] for k in ENTITY_FIELDS.values()), t])
+                    " ".join(
+                        [
+                            m["entity_name"],
+                            *(m[k] for k in ENTITY_FIELDS.values()),
+                            m["memory_type"],
+                            t,
+                        ]
+                    )
                     for t, m in batch
                 ]
                 vectors = embed(inputs, cfg)
@@ -201,13 +281,23 @@ def rebuild(root):
             with transaction(root) as db:
                 valid = valid_ids(db)
                 records = list(
-                    documents(db, root, valid, prefixes=("memory/events/", "memory/summaries/"))
+                    documents(
+                        db,
+                        root,
+                        valid,
+                        prefixes=("memory/events/", "memory/summaries/"),
+                        full_text=True,
+                    )
                 )
-            for key, meta, body, hashed in records:
+            for key, meta, content, hashed in records:
+                _, body = parse(key, content)
+                offset = content.count("\n", 0, len(content) - len(body))
                 if not key.startswith("memory/"):
                     continue
                 found = False
-                for i, chunk in enumerate(chunks(key, body, prefs)):
+                for i, (chunk, fields) in enumerate(
+                    chunk_records(key, body, prefs, offset, warnings)
+                ):
                     found = True
                     metadata = dict(
                         source_file=key,
@@ -219,7 +309,9 @@ def rebuild(root):
                         source_checkpoint=str(meta.get("source_checkpoint") or ""),
                         document_id=digest(f"{key}/{i}/{hashed}"),
                     )
-                    metadata["chunk_index"] = i
+                    metadata.update(fields, chunk_index=i)
+                    if type(meta.get("story_sequence")) is int:
+                        metadata["story_sequence"] = meta["story_sequence"]
                     for field, target in ENTITY_FIELDS.items():
                         values = meta.get(field, [])
                         if isinstance(values, str):
@@ -248,6 +340,7 @@ def rebuild(root):
             manifest = dict(
                 collection=name,
                 documents=sources,
+                warnings=warnings,
                 chunks=count,
                 indexed_at=now(),
                 model=cfg.embedding_model,
@@ -290,6 +383,7 @@ def search(
     entity=None,
     report=None,
     entity_field=None,
+    candidates_only=False,
 ):
     with locks[root]:
         state = status(root)
@@ -338,7 +432,9 @@ def search(
         def exclude(meta, reason):
             if report is not None:
                 report["excluded"].append(
-                    dict(id=meta["document_id"], source=meta["source_file"], reason=reason)
+                    dict(id=meta["document_id"], source=meta["source_file"], reason=reason,
+                             category="检索记忆", selected=False, priority=3, required=False,
+                             line_index=meta["line_index"], memory_type=meta["memory_type"])
                 )
 
         for body, meta, distance in zip(
@@ -348,7 +444,9 @@ def search(
             if entity and not any(entity in json.loads(meta[k]) for k in ENTITY_FIELDS.values()):
                 exclude(meta, "实体条件")
                 continue
-            if prefs.max_distance is not None and distance > prefs.max_distance:
+            if (prefs.max_distance is not None and distance > prefs.max_distance) or (
+                candidates_only and prefs.max_distance is None and distance >= 1
+            ):
                 exclude(meta, "距离阈值")
                 continue
             if meta["source_checkpoint"] and meta["source_checkpoint"] not in valid:
@@ -367,7 +465,8 @@ def search(
                 hits.append({**meta, "text": body, "distance": distance})
             else:
                 exclude(meta, "来源已变更、归档或失效")
-        return hits[:limit]
+        hits.sort(key=lambda h: (h["distance"], h["source_file"], h["chunk_index"]))
+        return hits if candidates_only else hits[:limit]
 
 
 def compatible(state, cfg, prefs):

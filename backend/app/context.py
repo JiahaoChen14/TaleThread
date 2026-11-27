@@ -1,35 +1,95 @@
-from pathlib import PurePosixPath
-from sqlalchemy import select
+from dataclasses import dataclass, field
+
 from fastapi import HTTPException
-from .files import documents, prompt
-from .storage import Turn, Generation, Checkpoint
+from sqlalchemy import select
+
+from . import providers, rag
+from .files import SETTING_PREFIXES, documents, prompt, setting_terms
+from .storage import Checkpoint, Generation, Turn
 
 
-def budget_sections(required, sections, token_budget):
-    # Conservative character estimate for Chinese. Keep the outline and rules intact.
-    limit = token_budget
-    used = sum(len(value) for value in required.values())
-    if used > limit:
-        raise HTTPException(422, "大纲、提示词和匹配的完整设定超过预算，请增大 Token 预算")
-    result = dict(required)
-    remaining = limit - used
-    nonempty = [(k, v) for k, v in sections.items() if v]
-    for i, (label, value) in enumerate(nonempty):
-        allowance = max(0, remaining // (len(nonempty) - i))
-        clipped = value[-allowance:] if label == "最近剧情" and allowance else value[:allowance]
-        if clipped:
-            result[label] = clipped
-            remaining -= len(clipped)
-    return result
+@dataclass
+class Unit:
+    category: str
+    source: str
+    text: str
+    priority: int
+    reason: str
+    order: tuple = ()
+    metadata: dict = field(default_factory=dict)
+    selected: bool = False
+
+    def record(self):
+        return dict(
+            category=self.category,
+            source=self.source,
+            priority=self.priority,
+            required=self.priority < 2,
+            estimated_tokens=providers.estimate_tokens(self.text),
+            reason=self.reason,
+            selected=self.selected,
+            **self.metadata,
+        )
 
 
-def build_context(db, root, sequence, outline, cfg, hits=()):
-    fixed = {
-        "生成任务": prompt(root, "generate"),
-        "系统写作规则": prompt(root, "system"),
-        "写作风格": prompt(root, "style"),
-        "当前粗纲": outline,
-    }
+def render(snapshot):
+    return "\n\n".join(f"【{k}】\n{v}" for k, v in snapshot.items())
+
+
+def assemble(units):
+    sections = {}
+    for unit in sorted(units, key=lambda u: (u.category == "当前粗纲", u.priority, u.order)):
+        sections.setdefault(unit.category, []).append(unit.text)
+    return {label: "\n\n".join(parts) for label, parts in sections.items()}
+
+
+def report(cfg, count, method, units, filtered=()):
+    categories = dict.fromkeys(
+        ("提示词与粗纲", "世界观", "相关设定与状态", "最近剧情", "检索记忆"), 0
+    )
+    selected, excluded = [], list(filtered)
+    for unit in units:
+        item = unit.record()
+        if unit.selected:
+            selected.append(item)
+            category = "提示词与粗纲" if unit.priority == 0 else unit.category
+            categories[category] = categories.get(category, 0) + item["estimated_tokens"]
+        else:
+            excluded.append(item)
+    return dict(
+        token_budget=cfg.token_budget,
+        input_token_count=count,
+        token_count_method=method,
+        category_count_method="estimate",
+        categories=categories,
+        selected=selected,
+        excluded=excluded,
+    )
+
+
+def check_required(cfg, task, units, label):
+    count, method = providers.count_tokens(cfg, task)
+    if count > cfg.token_budget:
+        sources = "、".join(
+            f"{u.source}（估算 {providers.estimate_tokens(u.text)}）" for u in units
+        )
+        raise HTTPException(
+            422, f"{label}超过输入预算：{count}/{cfg.token_budget} Token ({method})。{sources}"
+        )
+    return count, method
+
+
+def build_context(db, root, sequence, outline, cfg, setting_files=()):
+    pending_files = set(setting_files)
+    required = [
+        Unit(label, f"prompts/{name}.md", prompt(root, name), 0, "项目提示词")
+        for label, name in (
+            ("生成任务", "generate"),
+            ("系统写作规则", "system"),
+            ("写作风格", "style"),
+        )
+    ]
+    required.append(Unit("当前粗纲", "本轮粗纲", outline, 0, "本轮粗纲"))
     valid = set(
         db.scalars(
             select(Checkpoint.id).where(
@@ -37,53 +97,118 @@ def build_context(db, root, sequence, outline, cfg, hits=()):
             )
         )
     )
-    world, entities = [], []
     for key, meta, body, _ in documents(
         db,
         root,
         valid,
         sequence,
-        prefixes=(
-            "memory/world/",
-            "memory/characters/",
-            "memory/organizations/",
-            "memory/locations/",
-            "worldbook/",
-        ),
+        prefixes=SETTING_PREFIXES,
         full_text=True,
     ):
-        folder = key.split("/")[1] if key.startswith("memory/") else "worldbook"
-        name = str(meta.get("name") or PurePosixPath(key).stem)
-        words = []
-        for field in ("aliases", "keywords"):
-            values = meta.get(field, [])
-            words.extend(values if isinstance(values, list) else [values])
-        if folder == "world":
-            world.append(f"[{key}]\n{body}")
-        elif folder in {"characters", "organizations", "locations", "worldbook"} and any(
-            str(w) and str(w) in outline for w in [name, PurePosixPath(key).stem, *words]
-        ):
-            entities.append(f"[{key}]\n{body}")
-    recent = list(
-        db.execute(
-            select(Turn.sequence, Generation.output_text)
-            .join(Generation, Generation.id == Turn.selected_generation_id)
-            .where(Turn.status == "active", Turn.sequence < sequence)
-            .order_by(Turn.sequence.desc())
-            .limit(cfg.recent_turns)
-        )
+        world = key.startswith("memory/world/")
+        chosen = key in pending_files
+        pending_files.discard(key)
+        if chosen or world or any(word in outline for word in setting_terms(meta)):
+            required.append(
+                Unit(
+                    "世界观" if world else "相关设定与状态",
+                    key,
+                    f"[{key}]\n{body}",
+                    1,
+                    "手动选择设定文件" if chosen else ("全量世界观" if world else "粗纲命中别称或关键词"),
+                    (key,),
+                )
+            )
+    if pending_files:
+        raise HTTPException(422, "所选设定文件在本轮不可用：" + "、".join(sorted(pending_files)))
+    snapshot = assemble(required)
+    label = (
+        "P0 提示词与粗纲"
+        if not any(u.priority == 1 for u in required)
+        else "P0 提示词与粗纲、P1 完整设定"
     )
-    for label, cards in (("世界观", world), ("相关设定与状态", entities)):
-        if cards:
-            fixed[label] = "\n".join(cards)
-    sections = {
-        "检索记忆": "\n\n".join(f"[{h['source_file']}]\n{h['text']}" for h in hits),
-        "最近剧情": "\n".join(f"第 {n} 轮\n{body}" for n, body in reversed(recent)),
-    }
-    snapshot = budget_sections(fixed, sections, cfg.token_budget)
-    snapshot["当前粗纲"] = snapshot.pop("当前粗纲")
-    return snapshot
+    count, method = check_required(cfg, render(snapshot), required, label)
+    required_measurement = count, method
+    retrieval = {"excluded": []}
+    hits = rag.search(
+        db, root, outline, valid, before=sequence, report=retrieval, candidates_only=True
+    )
+    top_k = rag.preferences(root).top_k
+    recent = db.execute(
+        select(Turn.sequence, Generation.output_text)
+        .join(Generation, Generation.id == Turn.selected_generation_id)
+        .where(Turn.status == "active", Turn.sequence < sequence)
+        .order_by(Turn.sequence.desc())
+        .limit(cfg.recent_turns)
+    )
+    optional = [
+        Unit("最近剧情", f"第 {n} 轮", f"第 {n} 轮\n{body}", 2, "最近有效轮次", (n,))
+        for n, body in recent
+    ]
+    for hit in sorted(hits, key=lambda h: (h["distance"], h["source_file"], h["chunk_index"])):
+        key = hit["source_file"]
+        seq = hit.get("story_sequence")
+        order = (
+            seq is None,
+            seq or 0,
+            key,
+            hit.get("line_index", hit["chunk_index"]),
+            hit.get("part_index", 0),
+            hit["chunk_index"],
+        )
+        metadata = {
+            k: hit[k]
+            for k in (
+                "distance",
+                "story_sequence",
+                "memory_type",
+                "memory_id",
+                "line_index",
+                "document_id",
+                "part_index",
+            )
+            if k in hit
+        }
+        optional.append(
+            Unit(
+                "检索记忆",
+                key,
+                f"[{key}]\n{hit['text']}",
+                3,
+                "按 Cosine Distance 选入",
+                order,
+                metadata,
+            )
+        )
 
+    chosen = list(required)
+    used = count
+    rag_count = 0
+    labels = set(snapshot)
+    for unit in optional:
+        if unit.priority == 3 and rag_count >= top_k:
+            unit.reason = "已达 Top-K"
+            continue
+        prefix = "\n\n" if unit.category in labels else f"\n\n【{unit.category}】\n"
+        cost = providers.estimate_tokens(prefix + unit.text)
+        if used + cost > cfg.token_budget:
+            unit.reason = "输入 Token 预算不足"
+            continue
+        chosen.append(unit)
+        labels.add(unit.category)
+        used += cost
+        rag_count += int(unit.priority == 3)
 
-def render(snapshot):
-    return "\n\n".join(f"【{k}】\n{v}" for k, v in snapshot.items())
+    while len(chosen) > len(required):
+        snapshot = assemble(chosen)
+        count, method = providers.count_tokens(cfg, render(snapshot))
+        if count <= cfg.token_budget:
+            break
+        chosen.pop().reason = "完整请求复核超过预算"
+    else:
+        snapshot = assemble(required)
+        # Reuse the original measurement of this exact request.
+        count, method = required_measurement
+    for unit in chosen:
+        unit.selected = True
+    return snapshot, report(cfg, count, method, required + optional, retrieval["excluded"])

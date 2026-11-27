@@ -35,6 +35,7 @@ class VersionInfo(Record):
     revision_prompt: str
     output_text: str
     context_snapshot: str
+    context_report: dict | None = None
     model_name: str
     created_at: str
 
@@ -54,11 +55,13 @@ class BasedOn(BaseModel):
 
 
 class Generate(BasedOn):
+    setting_files: list[str] = Field(default_factory=list)
     outline: Outline | None = None
 
 
 class Rewrite(BasedOn):
     revision_prompt: Outline
+    draft_text: Text | None = None
 
 
 class Edit(BasedOn):
@@ -102,7 +105,7 @@ def version_list(turn_id: str, root: ProjectPath) -> list[VersionInfo]:
         return writing.versions(db, turn_id)
 
 
-def save(root, turn_id, kind, value, expected):
+def save(root, turn_id, kind, value, expected, draft_text=None, setting_files=()):
     from .history import auto_summary
 
     with transaction(root) as db:
@@ -110,7 +113,11 @@ def save(root, turn_id, kind, value, expected):
         if expected is not None and expected != (turn.selected_generation_id or ""):
             raise HTTPException(409, "当前有效版本已更改，请重新打开该轮次再提交")
         first = turn.status == "pending"
-        writing.append(db, root, turn, kind, value)
+        if draft_text is not None:
+            parent = require(db, Generation, turn.selected_generation_id) if turn.selected_generation_id else None
+            if parent and draft_text != parent.output_text:
+                writing.append(db, root, turn, "edit", draft_text)
+        writing.append(db, root, turn, kind, value, setting_files)
         result = detail(db, turn)
     if first:
         debug = {}
@@ -121,12 +128,12 @@ def save(root, turn_id, kind, value, expected):
 
 @router.post("/turns/{turn_id}/generate")
 def generate(turn_id: str, item: Generate, root: ProjectPath) -> Detail:
-    return save(root, turn_id, "generate", item.outline, item.expected_generation_id)
+    return save(root, turn_id, "generate", item.outline, item.expected_generation_id, setting_files=item.setting_files)
 
 
 @router.post("/turns/{turn_id}/rewrite")
 def rewrite(turn_id: str, item: Rewrite, root: ProjectPath) -> Detail:
-    return save(root, turn_id, "rewrite", item.revision_prompt, item.expected_generation_id)
+    return save(root, turn_id, "rewrite", item.revision_prompt, item.expected_generation_id, item.draft_text)
 
 
 @router.post("/turns/{turn_id}/edit")

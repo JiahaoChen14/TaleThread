@@ -17,7 +17,7 @@ def test_rewrite_selected_and_snapshot(client, monkeypatch):
 
     def model(cfg, task):
         tasks.append(task)
-        return f"新正文{len(tasks)}"
+        return providers.GenerationResult(f"新正文{len(tasks)}")
 
     monkeypatch.setattr(providers, "generate", model)
     for _ in range(2):
@@ -48,3 +48,15 @@ def test_provider_failure_atomic(client, monkeypatch):
     base = "/api/turns/" + t["id"]
     assert client.post(base + "/rewrite", json={"revision_prompt": "重写"}).status_code == 502
     assert client.get(base).json() == t
+    request = {"revision_prompt": "调整节奏", "draft_text": "手改后的正文。"}
+    assert client.post(base + "/rewrite", json=request).status_code == 502
+    assert client.get(base).json() == t
+
+    def succeed(cfg, task):
+        assert request["draft_text"] in task
+        return providers.GenerationResult("重写结果")
+
+    monkeypatch.setattr(providers, "generate", succeed)
+    versions = client.post(base + "/rewrite", json=request).json()["versions"]
+    assert versions[-2]["output_text"] == request["draft_text"]
+    assert versions[-1]["parent_id"] == versions[-2]["id"]

@@ -1,23 +1,28 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useStudio } from '../lib'
+import Writing from '../views/Writing.vue'
+import History from '../views/History.vue'
+import RagStudio from '../views/RagStudio.vue'
+import Memory from '../views/Memory.vue'
+import Settings from '../views/Settings.vue'
 const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/', component: () => import('../views/Writing.vue'), meta: { title: '写作台' } },
+    { path: '/', component: Writing, meta: { title: '写作台' } },
     {
       path: '/history',
-      component: () => import('../views/History.vue'),
+      component: History,
       meta: { title: '创作历史' },
     },
     {
       path: '/rag',
-      component: () => import('../views/RagStudio.vue'),
+      component: RagStudio,
       meta: { title: 'RAG Studio' },
     },
-    { path: '/memory', component: () => import('../views/Memory.vue'), meta: { title: '记忆库' } },
+    { path: '/memory', component: Memory, meta: { title: '记忆库' } },
     {
       path: '/settings',
-      component: () => import('../views/Settings.vue'),
+      component: Settings,
       meta: { title: '工作室设置' },
     },
   ],

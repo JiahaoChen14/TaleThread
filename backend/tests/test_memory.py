@@ -66,7 +66,7 @@ def test_stale_source_excluded(client, embeddings):
 
 def test_files_and_context(client):
     key = "memory/characters/夏柔.yaml"
-    save(client, key, "name: 夏柔\n状态: 受伤").raise_for_status()
+    save(client, key, "name: 夏柔\nkeywords: [夏柔]\n状态: 受伤").raise_for_status()
     t = create(client)
     assert "受伤" in t["versions"][0]["context_snapshot"]
     assert (

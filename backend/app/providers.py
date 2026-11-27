@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from fastapi import HTTPException
 
 
@@ -75,20 +76,51 @@ def summary_parameters(cfg):
     }
 
 
-def generate(cfg, task, capabilities=None):
+@dataclass
+class GenerationResult:
+    text: str
+    prompt_token_count: int | None = None
+    candidates_token_count: int | None = None
+    total_token_count: int | None = None
+    thoughts_token_count: int | None = None
+    finish_reason: str | None = None
+
+
+def estimate_tokens(text):
+    # A conservative byte-level estimate, including for uncommon Unicode characters.
+    return len(text.encode("utf-8"))
+
+
+def count_tokens(cfg, task):
+    if cfg.generation_model and cfg.generation_api_key.get_secret_value():
+        try:
+            with gemini_client(cfg, timeout=15000) as client:
+                count = client.models.count_tokens(model=cfg.generation_model, contents=task)
+                if isinstance(count.total_tokens, int) and count.total_tokens > 0:
+                    return count.total_tokens, "API"
+        except Exception:
+            pass  # Some gateways implement generateContent only.
+    return estimate_tokens(task) + 8, "estimate"
+
+
+def gemini_client(cfg, timeout=180000):
     from google import genai
     from google.genai import types
 
+    return genai.Client(
+        api_key=cfg.generation_api_key.get_secret_value(),
+        http_options=types.HttpOptions(
+            base_url=str(cfg.generation_base_url).rstrip("/"), timeout=timeout
+        ),
+    )
+
+
+def generate(cfg, task, capabilities=None):
     key = cfg.generation_api_key.get_secret_value()
     if not key or not cfg.generation_model:
         raise HTTPException(409, "请先在设置中填写 文本生成 API 密钥和模型名称")
     try:
-        with genai.Client(
-            api_key=key,
-            http_options=types.HttpOptions(
-                base_url=str(cfg.generation_base_url).rstrip("/"), timeout=180000
-            ),
-        ) as client:
+        with gemini_client(cfg) as client:
             params = {
                 k: getattr(cfg, "generation_" + k)
                 for k in ("temperature", "top_p", "top_k")
@@ -102,13 +134,29 @@ def generate(cfg, task, capabilities=None):
                 params = {k: v for k, v in params.items() if supported[k]}
                 if params.get("temperature", 0) > (info.max_temperature or 2):
                     raise ValueError("Temperature 超过模型支持范围")
+            params["max_output_tokens"] = cfg.generation_max_output_tokens
             response = client.models.generate_content(
                 model=cfg.generation_model, contents=task, config=params
             )
             body = response.text
     except Exception as exc:
         raise failure("gemini", exc, cfg) from None
-    return checked(body, "文本生成 API")
+    usage = getattr(response, "usage_metadata", None)
+    candidates = getattr(response, "candidates", None) or []
+    reason = getattr(candidates[0], "finish_reason", None) if candidates else None
+    return GenerationResult(
+        checked(body, "文本生成 API"),
+        **{
+            key: getattr(usage, key, None)
+            for key in (
+                "prompt_token_count",
+                "candidates_token_count",
+                "total_token_count",
+                "thoughts_token_count",
+            )
+        },
+        finish_reason=getattr(reason, "value", reason),
+    )
 
 
 def summarize(cfg, task):
@@ -132,7 +180,7 @@ def summarize(cfg, task):
             body = res.choices[0].message.content
     except Exception as exc:
         raise failure("deepseek", exc, cfg) from None
-    return checked(body, "文本总结 API")
+    return (body or "").strip()
 
 
 def checked(body, provider):

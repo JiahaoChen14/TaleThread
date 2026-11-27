@@ -20,11 +20,11 @@ const s = useStudio(),
   file = ref(''),
   chunks = ref<string[]>([])
 const numeric = {
-  chunk_size: 'Chunk Size',
+  chunk_size: '单条记忆建议上限（字符）',
   overlap: 'Chunk Overlap',
   batch_size: 'Embedding Batch Size',
-  top_k: 'RAG Retrieval Top-K',
-  candidate_k: 'Candidate-K',
+  top_k: '最终选入上限（Top-K）',
+  candidate_k: '候选召回数（Candidate-K）',
 }
 onMounted(() =>
   s.run('读取 RAG 设置', async () => {
@@ -55,7 +55,7 @@ function preview() {
         }}<el-input-number v-model="prefs[key]" :min="key === 'overlap' ? 0 : 1" :precision="0"
       /></label>
       <label
-        >切块策略<select v-model="prefs.strategy">
+        >旧格式切块策略<select v-model="prefs.strategy">
           <option v-for="v in ['event-aware', 'paragraph', 'fixed', 'heading']" :key="v">
             {{ v }}
           </option>

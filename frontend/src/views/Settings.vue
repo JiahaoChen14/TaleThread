@@ -215,7 +215,8 @@ async function probe(provider: string) {
             :min="1"
             :precision="0"
         /></label>
-        <p class="hint">留空使用模型默认值。测试 Gemini 连接后会禁用模型未公布的参数。</p>
+        <label>Max Output Tokens<el-input-number v-model="form.generation_max_output_tokens" :min="1" :max="65536" :precision="0" /></label>
+        <p class="hint">采样参数留空使用模型默认值。测试 Gemini 连接后会禁用模型未公布的参数。</p>
       </section>
       <section class="panel">
         <h2>DeepSeek</h2>
@@ -251,7 +252,7 @@ async function probe(provider: string) {
         /></label>
         <h2>上下文与存储</h2>
         <label
-          >输入 Token 预算（字符估算）<el-input-number
+          >输入 Token 预算<el-input-number
             v-model="form.token_budget"
             :min="500"
             :max="500000"
@@ -275,9 +276,9 @@ async function probe(provider: string) {
           :disabled="!progress?.pending || !!s.busy"
           @click="
             s.run('正在总结剧情', async () => {
-              await s.api('/summaries/generate', 'POST')
+              const summary = await s.api<Summary>('/summaries/generate', 'POST')
               await stats()
-              ElMessage.success('总结草稿已保存')
+              ElMessage.success(summary.draft_file ? '总结草稿已保存' : '本次没有新增记忆')
             })
           "
           >立即总结</el-button
@@ -292,8 +293,8 @@ async function probe(provider: string) {
             {{ c.status === 'valid' ? '有效' : '已过期' }}
           </summary>
           <small>{{ fmtDate(c.created_at) }}</small>
-          <pre>{{ c.summary_content }}</pre>
-          <router-link :to="{ path: '/memory', query: { file: c.draft_file } }"
+          <pre>{{ c.summary_content || '本次没有新增记忆' }}</pre>
+          <router-link v-if="c.draft_file" :to="{ path: '/memory', query: { file: c.draft_file } }"
             >打开草稿编辑器</router-link
           >
         </details>

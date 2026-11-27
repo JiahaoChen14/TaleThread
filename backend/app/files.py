@@ -9,6 +9,17 @@ from .storage import GROUPS, MemoryRevision, Turn, confined
 
 ALLOWED = {"worldbook", "prompts"} | {"memory/" + group for group in GROUPS}
 EXTENSIONS = {".md", ".yaml", ".yml"}
+SETTING_PREFIXES = ("memory/world/", "memory/characters/", "memory/organizations/", "memory/locations/", "worldbook/")
+
+
+def setting_terms(meta):
+    terms = []
+    for field in ("keywords", "aliases"):
+        values = meta.get(field, [])
+        for value in values if isinstance(values, list) else [values]:
+            if isinstance(value, str) and value.strip():
+                terms.append(value.strip())
+    return list(dict.fromkeys(terms))
 
 
 def managed_path(root, key, folder=False):
@@ -72,10 +83,17 @@ def read(root, key):
         raise HTTPException(422, f"请使用 UTF-8 保存 {key}") from None
 
 
+MEMORY_LINE = re.compile(r"^- \[(事件|人物|关系|认知|世界|未解决|更正)\]\s*(\S.*)$")
+
+
 def parse(key, content):
     meta, body = {}, content
     try:
         if key.lower().endswith((".yaml", ".yml")):
+            if content.lstrip().startswith("- [") and any(
+                MEMORY_LINE.fullmatch(line) for line in content.splitlines()
+            ):
+                return meta, body
             obj = yaml.safe_load(content)
             meta = obj if isinstance(obj, dict) else {}
         elif content.startswith("---\n"):

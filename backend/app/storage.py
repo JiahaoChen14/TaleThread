@@ -9,7 +9,7 @@ from threading import RLock
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import ForeignKey, Index, UniqueConstraint, create_engine, event, text
+from sqlalchemy import JSON, ForeignKey, Index, UniqueConstraint, create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from .config import ROOT, atomic_text, config
@@ -54,6 +54,7 @@ class Generation(Base):
     revision_prompt: Mapped[str] = mapped_column(default="")
     output_text: Mapped[str]
     context_snapshot: Mapped[str]
+    context_report: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     model_name: Mapped[str]
     created_at: Mapped[str] = mapped_column(default=now)
     __table_args__ = (UniqueConstraint("turn_id", "version"),)
@@ -111,7 +112,12 @@ def engine(path: Path):
     def foreign_keys(connection, _):
         connection.execute("PRAGMA foreign_keys=ON")
 
-    Base.metadata.create_all(eng)
+    with eng.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        Base.metadata.create_all(conn)
+        columns = conn.exec_driver_sql("PRAGMA table_info(generations)").mappings()
+        if "context_report" not in {column["name"] for column in columns}:
+            conn.exec_driver_sql("ALTER TABLE generations ADD COLUMN context_report JSON")
     return eng
 
 

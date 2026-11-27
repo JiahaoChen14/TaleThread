@@ -22,6 +22,7 @@ def test_recursive_library_and_history_index(client, monkeypatch):
     card = "---\nname: 夏柔\naliases: [阿柔]\n---\n全卡结尾"
     fixtures = {
         folder + "/hero.md": card,
+        "memory/characters/阿柔.md": "---\nname: 阿柔\n---\n不应加载的卡片",
         "worldbook/items/钥匙.yml": "keywords: [阿柔]\n物品: 铜钥匙",
         "memory/organizations/a.md": "公会",
         "memory/locations/a.md": "北港",
@@ -42,6 +43,7 @@ def test_recursive_library_and_history_index(client, monkeypatch):
     assert json.loads(hit["location_names"]) == ["商场"]
     snap = json.loads(create(client, "阿柔回来")["versions"][0]["context_snapshot"])
     assert card in snap["相关设定与状态"] and "铜钥匙" in snap["相关设定与状态"]
+    assert "不应加载的卡片" not in snap["相关设定与状态"]
     assert "草稿" not in snap["检索记忆"] and card not in snap["检索记忆"]
     page = client.get("/api/rag/chunks", params={"chunk_id": hit["document_id"]}).json()
     assert page["items"][0]["dimension"] == len(page["items"][0]["vector"]) == 2

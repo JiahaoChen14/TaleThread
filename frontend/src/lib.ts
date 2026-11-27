@@ -14,6 +14,32 @@ export interface Turn {
   status: string
   created_at: string
 }
+interface ContextItem {
+  source: string
+  category?: string
+  reason: string
+  estimated_tokens?: number
+  distance?: number
+  line_index?: number
+  memory_type?: string
+}
+export interface ContextReport {
+  token_budget: number
+  input_token_count: number
+  token_count_method: 'API' | 'estimate'
+  categories: Record<string, number>
+  selected: ContextItem[]
+  excluded: ContextItem[]
+  snapshot_sources?: ContextItem[]
+  preflight_token_count?: number
+  preflight_count_method?: string
+  prompt_token_count?: number | null
+  candidates_token_count?: number | null
+  total_token_count?: number | null
+  generation_max_output_tokens: number
+  finish_reason?: string | null
+  hit_output_limit?: boolean | null
+}
 export interface Version {
   id: string
   version: number
@@ -22,6 +48,7 @@ export interface Version {
   revision_prompt: string
   kind: string
   context_snapshot: string
+  context_report?: ContextReport | null
   created_at: string
   model_name: string
 }
@@ -56,6 +83,7 @@ export interface Settings {
   recent_turns: number
   generation_temperature: number | null
   generation_top_p: number | null
+  generation_max_output_tokens: number
   generation_top_k: number | null
   summary_temperature: number | null
   summary_top_p: number | null

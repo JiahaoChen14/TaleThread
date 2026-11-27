@@ -168,7 +168,7 @@ def serve_frontend():
             or not (dist / "index.html").exists()
         ):
             raise HTTPException(404, "页面不存在")
-        return FileResponse(dist / "index.html")
+        return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 from .api import router

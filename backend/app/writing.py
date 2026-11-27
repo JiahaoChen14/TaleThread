@@ -1,9 +1,10 @@
 import json
+from dataclasses import asdict
 from fastapi import HTTPException
 from sqlalchemy import func, select, update
 from . import providers
 from .config import config
-from .context import build_context, render
+from .context import Unit, build_context, check_required, render, report
 from .files import files, prompt, read, revision
 from .storage import Checkpoint, MemoryRevision, Turn, Generation
 
@@ -20,7 +21,9 @@ def available(turn):
 
 def versions(db, turn_id):
     return list(
-        db.scalars(select(Generation).where(Generation.turn_id == turn_id).order_by(Generation.version))
+        db.scalars(
+            select(Generation).where(Generation.turn_id == turn_id).order_by(Generation.version)
+        )
     )
 
 
@@ -59,32 +62,82 @@ def select_version(db, root, turn, version):
         turn.outline = version.outline
 
 
-def append(db, root, turn, kind, value):
+def append(db, root, turn, kind, value, setting_files=()):
     available(turn)
     cfg = config()
-    parent = db.get(Generation, turn.selected_generation_id) if turn.selected_generation_id else None
+    parent = (
+        db.get(Generation, turn.selected_generation_id) if turn.selected_generation_id else None
+    )
     if turn.status == "pending":
         turn.sequence = next_sequence(db)
     outline = turn.outline
     note = ""
+    context_report = None
     model = cfg.generation_model
     if kind == "generate":
         outline = value or outline
-        from . import rag
-
-        hits = rag.search(db, root, outline, rag.valid_ids(db, turn.sequence), before=turn.sequence)
-        snapshot = build_context(db, root, turn.sequence, outline, cfg, hits)
-        body = providers.generate(cfg, render(snapshot))
+        snapshot, context_report = build_context(db, root, turn.sequence, outline, cfg, setting_files)
+        task = render(snapshot)
     else:
         if parent is None:
             raise HTTPException(409, "请先生成正文")
         snapshot = json.loads(parent.context_snapshot)
         if kind == "rewrite":
             note = value
-            task = f"{prompt(root, 'rewrite')}\n\n原始上下文快照\n{render(snapshot)}\n\n原始粗纲\n{outline}\n\n完整原始正文\n{parent.output_text}\n\n修改要求\n{note}"
-            body = providers.generate(cfg, task)
+            outline = parent.outline
+            rewrite = prompt(root, "rewrite")
+            task = f"{rewrite}\n\n原始上下文快照\n{render(snapshot)}\n\n原始粗纲\n{outline}\n\n完整原始正文\n{parent.output_text}\n\n修改要求\n{note}"
+            units = [
+                Unit("重写提示词", "prompts/rewrite.md", rewrite, 0, "重写必需"),
+                Unit("原始粗纲", "原始粗纲", outline, 0, "重写必需"),
+                Unit("修改要求", "修改要求", note, 0, "重写必需"),
+                Unit(
+                    "原始正文",
+                    f"第 {turn.sequence} 轮 V{parent.version}",
+                    parent.output_text,
+                    1,
+                    "重写必需",
+                ),
+            ]
+            for category, text in snapshot.items():
+                units.append(Unit(category, f"原始快照 · {category}", text, 1, "沿用原始上下文"))
+            for unit in units:
+                unit.selected = True
+            count, method = check_required(cfg, task, units, "重写完整请求")
+            context_report = report(cfg, count, method, units)
+            origin = parent
+            while origin.kind == "edit" and origin.parent_id:
+                origin = db.get(Generation, origin.parent_id)
+            if origin.context_report:
+                context_report["snapshot_sources"] = origin.context_report.get(
+                    "snapshot_sources", origin.context_report["selected"]
+                )
         else:
             body, model = value, "manual"
+    if context_report is not None:
+        result = providers.generate(cfg, task)
+        body = result.text
+        usage = asdict(result)
+        usage.pop("text")
+        context_report["preflight_token_count"] = context_report["input_token_count"]
+        context_report["preflight_count_method"] = context_report["token_count_method"]
+        if result.prompt_token_count is not None:
+            context_report.update(
+                input_token_count=result.prompt_token_count, token_count_method="API"
+            )
+        context_report.update(
+            usage,
+            generation_max_output_tokens=cfg.generation_max_output_tokens,
+            hit_output_limit=(
+                result.finish_reason == "MAX_TOKENS"
+                if result.finish_reason
+                else (
+                    True
+                    if result.candidates_token_count == cfg.generation_max_output_tokens
+                    else None
+                )
+            ),
+        )
     last = db.scalar(select(func.max(Generation.version)).where(Generation.turn_id == turn.id)) or 0
     version = Generation(
         turn_id=turn.id,
@@ -96,6 +149,7 @@ def append(db, root, turn, kind, value):
         output_text=body,
         context_snapshot=json.dumps(snapshot, ensure_ascii=False),
         model_name=model,
+        context_report=context_report,
     )
     db.add(version)
     db.flush()

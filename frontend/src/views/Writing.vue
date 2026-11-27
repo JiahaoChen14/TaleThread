@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElButton, ElInput, ElSelect, ElOption, ElIcon, ElMessage } from 'element-plus'
+import { ElButton, ElInput, ElSelect, ElOption, ElDialog, ElTree, ElIcon, ElMessage } from 'element-plus'
 import { EditPen, MagicStick, Notebook, Plus, Tickets } from '@element-plus/icons-vue'
-import { count, fmtDate, kindName, num, useStudio, type Detail, type Turn } from '../lib'
+import { count, fmtDate, groups, kindName, num, useStudio, type Detail, type Turn } from '../lib'
 const s = useStudio(),
   route = useRoute()
 const turn = ref<Detail>(),
@@ -18,11 +18,47 @@ const selected = computed(() =>
 const snapshot = computed<Record<string, string>>(() =>
   JSON.parse(selected.value?.context_snapshot || '{}'),
 )
+const report = computed(() => selected.value?.context_report)
 const unlocked = computed(() => turn.value?.status !== 'archived' && !s.busy)
 const remembered = computed(() =>
   ['世界观', '相关设定与状态', '最近剧情', '检索记忆'].filter((k) => snapshot.value[k]),
 )
 const next = ref(1)
+type Setting = { path: string; folder: boolean }
+const settings = ref<Setting[]>([])
+const pickerOpen = ref(false)
+const checkedFiles = ref<string[]>([])
+const attached = ref<string[]>([])
+type SettingNode = { path: string; label: string; file?: Setting; children: SettingNode[] }
+const directoryTree = computed(() => {
+  const root: SettingNode = { path: '', label: '', children: [] }
+  const nodes = new Map<string, SettingNode>()
+  for (const file of settings.value) {
+    const group = Object.keys(groups).find(key => file.path.startsWith(key + '/'))
+    if (!group) continue
+    const parts = [group, ...file.path.slice(group.length + 1).split('/')]
+    let parent = root
+    for (const part of parts) {
+      const path = parent.path ? parent.path + '/' + part : part
+      let node = nodes.get(path)
+      if (!node) {
+        node = { path, label: path === group ? groups[group]! : part, children: [] }
+        nodes.set(path, node)
+        parent.children.push(node)
+      }
+      parent = node
+    }
+    parent.file = file
+  }
+  return root.children
+})
+async function openPicker() {
+  await action('读取设定文件', async () => {
+    settings.value = (await s.api<Setting[]>('/memory/tree')).filter(item => !item.folder && /^(worldbook|memory\/(world|characters|organizations|locations))\//.test(item.path))
+    checkedFiles.value = [...attached.value]
+    pickerOpen.value = true
+  })
+}
 watch(
   [outline, body, revision],
   () => {
@@ -34,6 +70,7 @@ watch(
   { flush: 'sync' },
 )
 function show(d: Detail) {
+  pickerOpen.value = false
   turn.value = d
   outline.value = d.outline
   body.value = selected.value?.output_text || ''
@@ -63,6 +100,8 @@ onMounted(async () => {
 })
 function fresh() {
   if (!s.permitDiscard()) return
+  pickerOpen.value = false
+  attached.value = []
   turn.value = undefined
   outline.value = ''
   body.value = ''
@@ -81,6 +120,7 @@ async function generate() {
     show(
       await s.api<Detail>('/turns/' + turn.value.id + '/generate', 'POST', {
         outline: outline.value,
+        ...(attached.value.length ? { setting_files: attached.value } : {}),
         expected_generation_id: selected.value?.id || '',
       }),
     )
@@ -156,6 +196,28 @@ function switchVersion(id: string) {
           </div>
         </template>
         <div v-else class="sources">
+          <section v-if="report">
+            <h3>上下文使用报告</h3>
+            <p>输入 {{ report.input_token_count }} / {{ report.token_budget }} Token
+              · {{ report.token_count_method === 'API' ? 'Gemini API 计数' : '本地估算' }}</p>
+            <p v-if="report.preflight_count_method === 'estimate' && report.prompt_token_count != null">发送前本地估算：{{ report.preflight_token_count }} Token</p>
+            <details open><summary>各类输入（估算 Token）</summary>
+              <p v-for="(tokens, category) in report.categories" :key="category">{{ category }} · {{ tokens }}</p>
+            </details>
+            <details v-for="(items, label) in { 已选入: report.selected, 排除: report.excluded, 原始快照来源: report.snapshot_sources }" :key="label" v-show="items?.length">
+              <summary>{{ label }}（{{ items?.length }}）</summary>
+              <p v-for="(item, i) in items" :key="i">{{ item.source }}<span v-if="item.line_index"> 第 {{ item.line_index }} 行</span>
+                · {{ item.category }} {{ item.memory_type }} · {{ item.reason }}
+                <span v-if="item.estimated_tokens != null"> · 估算 {{ item.estimated_tokens }} Token</span>
+                <span v-if="item.distance != null"> · Distance {{ item.distance.toFixed(4) }}</span>
+              </p>
+            </details>
+            <p>输出 {{ report.candidates_token_count ?? '未提供' }} / {{ report.generation_max_output_tokens }} Token
+              · 总计 {{ report.total_token_count ?? '未提供' }}</p>
+            <p>触及输出上限：{{ report.hit_output_limit == null ? '未知' : report.hit_output_limit ? '是' : '否' }}
+              · 结束原因：{{ report.finish_reason ?? '未提供' }}</p>
+          </section>
+          <p v-else-if="selected" class="muted">此版本没有上下文使用报告。</p>
           <template v-if="remembered.length"
             ><details v-for="key in remembered" :key="key" open>
               <summary>{{ key }}</summary>
@@ -163,6 +225,9 @@ function switchVersion(id: string) {
             </details></template
           >
           <p v-else class="muted">本轮还没有引用记忆。</p>
+          <details v-if="selected"><summary>完整上下文快照</summary>
+            <template v-for="(value, key) in snapshot" :key="key"><h4>{{ key }}</h4><pre>{{ value }}</pre></template>
+          </details>
         </div>
         <footer class="editor-foot">
           <span
@@ -201,8 +266,26 @@ function switchVersion(id: string) {
           placeholder="写下人物、地点，以及你想发生的事件…"
         />
         <div class="field-foot">{{ count(outline) }} 字</div>
+        <el-button class="wide" :disabled="!unlocked" :aria-expanded="pickerOpen" @click="openPicker">
+          选择设定文件{{ attached.length ? '（' + attached.length + '）' : '' }}
+        </el-button>
+        <el-dialog v-model="pickerOpen" title="选择设定文件" width="min(36rem, 94vw)" destroy-on-close>
+          <el-tree :data="directoryTree" node-key="path" class="setting-tree" empty-text="当前作品还没有设定文件">
+            <template #default="{ data }">
+              <label v-if="data.file" @click.stop>
+                <input type="checkbox" v-model="checkedFiles" :value="data.path" />
+                {{ data.label }}
+              </label>
+              <span v-else>{{ data.label }}</span>
+            </template>
+          </el-tree>
+          <template #footer>
+            <span>已选 {{ checkedFiles.length }} 个文件</span>
+            <el-button @click="attached = [...checkedFiles]; pickerOpen = false">确认选择</el-button>
+          </template>
+        </el-dialog>
         <el-button
-          class="wide"
+          class="wide gap"
           type="primary"
           :icon="EditPen"
           :disabled="!unlocked || !outline.trim()"
@@ -216,7 +299,7 @@ function switchVersion(id: string) {
           <el-icon><MagicStick /></el-icon>
           <h2>重写要求</h2>
         </div>
-        <p class="hint">基于当前选中的完整正文创建新版本。</p>
+        <p class="hint">按编辑框里的正文重写。手动修改的原稿也会保留为一个版本。</p>
         <el-input
           type="textarea"
           v-model="revision"
@@ -230,10 +313,10 @@ function switchVersion(id: string) {
             !unlocked ||
             !selected ||
             !revision.trim() ||
-            body !== selected.output_text ||
+            !body.trim() ||
             outline !== turn?.outline
           "
-          @click="update('rewrite', { revision_prompt: revision }, '正在重写正文')"
+          @click="update('rewrite', { revision_prompt: revision, ...(body !== selected?.output_text ? { draft_text: body } : {}) }, '正在重写正文')"
           >重写正文</el-button
         >
       </section>
@@ -243,3 +326,9 @@ function switchVersion(id: string) {
     </aside>
   </div>
 </template>
+
+<style scoped>
+.setting-tree { max-height: 55vh; overflow: auto; }
+.setting-tree label { display: inline-flex; align-items: center; gap: .4rem; cursor: pointer; }
+.setting-tree input { width: auto; }
+</style>

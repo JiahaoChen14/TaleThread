@@ -51,7 +51,7 @@ npm.cmd run build --prefix frontend
 1. 升级前可按上节停服备份。启动后选择作品。已有设定和历史文件可保持原位置，本次升级无需修改 SQLite 表。
 2. 打开「模型与 API」。Gemini 和 DeepSeek 使用账户提供的模型 ID，可以先测试当前输入，再保存。留空的 Key 沿用已保存值。测试会调用一次简短的在线请求。
 3. 使用 Ollama 时先安装并启动本机 Ollama，在 PowerShell 执行 ollama pull qwen3-embedding:0.6b 下载模型。在设置中选 Ollama，填写对应模型名和本机服务地址，测试成功后保存。Sentence Transformers 用户可以继续使用原模型。
-4. 在「人物设定」等入口选择目录或文件，可以创建多级目录、编辑或归档文件。人物的 aliases 与 keywords 均可触发全卡读取。事件文件可用 Markdown 开头的 YAML 填写 characters、organizations、locations、event_type 名称列表。
+4. 在「人物设定」等入口选择目录或文件，可以创建多级目录、编辑或归档文件。人物、组织、地点和世界书条目仅在当前粗纲包含条目的某个 aliases 或 keywords 值时读取全卡。要用正式名称触发读取，请把名称也填入 keywords。事件文件可用 Markdown 开头的 YAML 填写 characters、organizations、locations、event_type 名称列表。
 5. 「工作室设置 → RAG 参数」按作品保存。先用历史文件预览切块，再保存参数。「RAG Studio → Overview」重建索引。旧格式活动索引会提示重建。新集合验证成功后切换，构建失败时旧清单保留。
 6. 在 Query Playground 输入粗纲，查看候选数、排名、原文、距离和过滤原因。Chunk Browser 和 Metadata Explorer 支持分页、来源筛选和打开原文件。Cosine Distance 越小越接近。更改文件后重建可纳入新内容。
 

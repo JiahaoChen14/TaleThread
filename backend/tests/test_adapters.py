@@ -32,15 +32,30 @@ def test_official_sdks_against_local_http_stub():
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             received.append((self.path, payload))
-            if self.path.endswith(":generateContent"):
+            if self.path.endswith(":countTokens"):
+                body = (
+                    {"totalTokens": 73}
+                    if payload["contents"][0]["parts"][0]["text"] == "测试粗纲"
+                    else {}
+                )
+            elif self.path.endswith(":generateContent"):
                 body = {
+                    "usageMetadata": {
+                        "promptTokenCount": 73,
+                        "candidatesTokenCount": 6,
+                        "totalTokenCount": 80,
+                        "thoughtsTokenCount": 1,
+                    },
                     "candidates": [
                         {
                             "content": {"role": "model", "parts": [{"text": "本地测试正文"}]},
                             "finishReason": "STOP",
                         }
-                    ]
+                    ],
                 }
+                if payload["contents"][0]["parts"][0]["text"] == "可选统计":
+                    del body["usageMetadata"]
+                    del body["candidates"][0]["finishReason"]
             else:
                 body = {
                     "id": "local-test",
@@ -86,17 +101,23 @@ def test_official_sdks_against_local_http_stub():
                     "summary_api_key": "local-test",
                 }
             )
-            assert providers.generate(cfg, "测试粗纲") == "本地测试正文"
+            generated = providers.generate(cfg, "测试粗纲")
+            assert generated == providers.GenerationResult("本地测试正文", 73, 6, 80, 1, "STOP")
             assert providers.summarize(cfg, "有效轮次") == "本地测试总结"
             assert received[0][1]["contents"][0]["parts"][0]["text"] == "测试粗纲"
             assert received[0][1]["generationConfig"] == {
                 "temperature": 0.5,
                 "topP": 0.9,
                 "topK": 6,
+                "maxOutputTokens": 4096,
             }
             assert received[1][1]["temperature"] == 0.3 and received[1][1]["top_p"] == 0.8
-            assert "top_k" not in received[1][1]
+            assert "top_k" not in received[1][1] and "max_output_tokens" not in received[1][1]
+            assert providers.count_tokens(cfg, "测试粗纲") == (73, "API")
+            assert received[2][1]["contents"] == received[0][1]["contents"]
+            assert providers.count_tokens(cfg, "不支持")[1] == "estimate"
             assert received[1][1]["messages"][0]["content"] == "有效轮次"
+            assert providers.generate(cfg, "可选统计") == providers.GenerationResult("本地测试正文")
         finally:
             server.shutdown()
             thread.join()

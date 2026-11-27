@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from . import rag
 from .api import ProjectPath, Outline
 from .config import atomic_text
+from .files import SETTING_PREFIXES, setting_terms
 from .files import managed_path, tree, files, file_path, parse, read, revision
 from .storage import confined, locks, transaction
 
@@ -45,9 +46,15 @@ class IndexInfo(BaseModel):
     dimension: int = 0
     chunking_version: str = ""
     compatible: bool = False
+    warnings: list[str] = Field(default_factory=list)
 
 
 class Hit(BaseModel):
+    memory_type: str
+    line_index: int
+    memory_id: str
+    chunk_index: int
+    part_index: int
     source_file: str
     document_type: str
     document_id: str
@@ -60,6 +67,16 @@ class Hit(BaseModel):
 @router.get("/memory/tree")
 def file_tree(root: ProjectPath):
     return [{"path": key, "folder": folder} for key, folder in tree(root)]
+
+
+@router.get("/memory/setting-keywords")
+def setting_keywords(root: ProjectPath):
+    options = []
+    for key in sorted(files(root)):
+        if key.startswith(SETTING_PREFIXES):
+            meta, _ = parse(key, read(root, key))
+            options.append({"path": key, "keywords": setting_terms(meta)})
+    return options
 
 
 @router.post("/memory/folders")

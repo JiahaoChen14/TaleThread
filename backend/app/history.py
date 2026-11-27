@@ -12,7 +12,9 @@ from .writing import invalidate
 def progress(db):
     last = (
         db.scalar(
-            select(func.max(Checkpoint.covered_through_sequence)).where(Checkpoint.status == "valid")
+            select(func.max(Checkpoint.covered_through_sequence)).where(
+                Checkpoint.status == "valid"
+            )
         )
         or 0
     )
@@ -47,6 +49,11 @@ def summarize(root):
                         for t, g in rows
                     )
                 )
+                task += (
+                    "\n\n输出格式：按故事顺序每行一条独立信息，以「- [类型] 」开头。"
+                    "类型限事件、人物、关系、认知、世界、未解决、更正。没有新增信息时返回空内容。"
+                    "省略标题、分析和评价。"
+                )
                 body = providers.summarize(config(), task)
                 end = rows[-1][0]
                 identifier = uid()
@@ -59,10 +66,12 @@ def summarize(root):
                     source_versions=source,
                     source_fingerprint=hashlib.sha256(source.encode()).hexdigest(),
                     summary_content=body,
-                    draft_file=key,
+                    draft_file=key if body.strip() else "",
                 )
                 db.add(cp)
                 db.flush()
+                if not body.strip():
+                    return cp
                 path = file_path(root, key)
                 atomic_text(path, f"---\nsource_checkpoint: {identifier}\n---\n\n{body}\n")
             return cp

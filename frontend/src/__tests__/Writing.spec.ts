@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { expect, it, vi } from 'vitest'
+import { ElSelect } from 'element-plus'
 import Writing from '../views/Writing.vue'
 
 it('首次生成失败后重试同一轮，从当前定稿发起重写', async () => {
@@ -14,11 +15,12 @@ it('首次生成失败后重试同一轮，从当前定稿发起重写', async (
     .mockResolvedValueOnce(response(turn, 201))
     .mockResolvedValueOnce(response({ detail: '测试服务暂时不可用' }, 502))
     .mockResolvedValueOnce(response(active))
+    .mockResolvedValueOnce(response([{ path: 'worldbook/门.md', folder: false }]))
     .mockResolvedValueOnce(response({ ...active, selected_generation_id: 'v2', versions: [v1, { ...v1, id: 'v2', version: 2, output_text: '她推开门。' }] }))
   vi.stubGlobal('fetch', fetch)
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: Writing }] })
   await router.push('/')
-  const wrapper = mount(Writing, { global: { plugins: [createPinia(), router] } })
+  const wrapper = mount(Writing, { global: { plugins: [createPinia(), router], stubs: { ElDialog: { props: ['modelValue'], template: '<section v-if="modelValue"><slot/><slot name="footer"/></section>' } } } })
   const click = async (name: string) => {
     const btn = wrapper.findAll('button').find(b => b.text() === name)
     expect(btn).toBeDefined()
@@ -32,11 +34,47 @@ it('首次生成失败后重试同一轮，从当前定稿发起重写', async (
     expect(wrapper.get('[role="alert"]').text()).toContain('测试服务暂时不可用')
     await click('生成正文')
     expect((wrapper.get('textarea[aria-label="小说正文"]').element as HTMLTextAreaElement).value).toBe('门开了。')
+    await click('选择设定文件')
+    await wrapper.get('.el-tree-node__content').trigger('click')
+    await wrapper.get('input[value="worldbook/门.md"]').setValue(true)
+    await click('确认选择')
+    const draft = '她慢慢推开门。'
+    await wrapper.get('textarea[aria-label="小说正文"]').setValue(draft)
+    expect((wrapper.get('textarea[aria-label="小说正文"]').element as HTMLTextAreaElement).value).toBe(draft)
     await wrapper.get('textarea[aria-label="重写要求"]').setValue('写出动作')
     await click('重写正文')
     const lastCall = fetch.mock.calls[fetch.mock.calls.length - 1]!
     expect(lastCall[0]).toContain('/turns/one/rewrite')
-    expect(JSON.parse(lastCall[1].body)).toEqual({ revision_prompt:'写出动作', expected_generation_id:'v1' })
+    expect(JSON.parse(lastCall[1].body)).toEqual({ revision_prompt:'写出动作', expected_generation_id:'v1', draft_text: draft })
+    const sources = async () => {
+      await wrapper.findAll('button').find(b => b.text().startsWith('引用记忆'))!.trigger('click')
+    }
+    await sources()
+    expect(wrapper.text()).toContain('此版本没有上下文使用报告')
+    const report = { token_count_method: 'estimate', input_token_count: 988, token_budget: 12000,
+      categories: { 世界观: 68 }, selected: [{ source: 'world.md', reason: '全量世界观' }],
+      excluded: [{ source: '第 1 轮', reason: '输入 Token 预算不足' }],
+      candidates_token_count: 70, generation_max_output_tokens: 4096, finish_reason: 'STOP', hit_output_limit: false }
+    const v2 = { ...v1, id: 'v2', version: 2, context_report: { ...report, input_token_count: 750, token_count_method: 'API' } }
+    const v3 = { ...v1, id: 'v3', version: 3, context_report: report }
+    const versions = [v1, v2, v3]
+    fetch.mockResolvedValueOnce(response({ ...active, outline: '最新粗纲', selected_generation_id: 'v3', versions }))
+    await wrapper.get('textarea[aria-label="剧情粗纲"]').setValue('最新粗纲')
+    await click('按粗纲重新生成')
+    const regenerate = fetch.mock.calls[fetch.mock.calls.length - 1]!
+    expect(regenerate[0]).toContain('/turns/one/generate')
+    expect(JSON.parse(regenerate[1].body)).toEqual({ outline: '最新粗纲', setting_files: ['worldbook/门.md'], expected_generation_id: 'v2' })
+    await sources()
+    for (const text of ['本地估算', '988 / 12000', '世界观 · 68', 'world.md', '输入 Token 预算不足', '70 / 4096']) {
+      expect(wrapper.text()).toContain(text)
+    }
+    fetch.mockResolvedValueOnce(response({ ...active, selected_generation_id: 'v2', versions }))
+    wrapper.getComponent(ElSelect).vm.$emit('update:modelValue', 'v2')
+    await flushPromises()
+    await sources()
+    expect(wrapper.text()).toContain('Gemini API 计数')
+    expect(wrapper.text()).toContain('750 / 12000')
+    expect(wrapper.text()).not.toContain('988 / 12000')
     expect(fetch.mock.calls.filter(([url, opts]) => url.startsWith('/api/turns?') && opts.method === 'POST')).toHaveLength(1)
   } finally {
     wrapper.unmount()

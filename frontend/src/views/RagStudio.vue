@@ -50,6 +50,7 @@ const labels: Record<string, string> = {
   dimension: '向量维度',
   chunking_version: '切块配置版本',
   compatible: '索引状态',
+  warnings: '索引提示',
 }
 const stats = ref<{ field: string; type: string; chunks: number }[]>([])
 async function overview() {
