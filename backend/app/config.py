@@ -45,6 +45,7 @@ class Options(BaseModel):
     summary_top_p: float | None = Field(default=None, gt=0, le=1)
     auto_summary: bool
     summary_interval: int = Field(ge=1, le=1000)
+    summary_input_budget: int = Field(default=12000, ge=500, le=500000)
     token_budget: int = Field(12000, ge=500, le=500000)
     data_dir: str = Field(min_length=1, max_length=512)
 

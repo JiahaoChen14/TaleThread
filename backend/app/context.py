@@ -143,7 +143,6 @@ def build_context(db, root, sequence, outline, cfg, setting_files=()):
         else "P0 提示词与粗纲、P1 完整设定"
     )
     count, method = check_required(cfg, render(snapshot), required, label)
-    required_measurement = count, method
     retrieval = {"excluded": []}
     hits = rag.search(
         db, root, outline, valid, before=sequence, report=retrieval, candidates_only=True
@@ -196,34 +195,86 @@ def build_context(db, root, sequence, outline, cfg, setting_files=()):
             )
         )
 
-    chosen = list(required)
+    chosen, count = select_optional(cfg, required, optional, top_k, count, method)
+    for unit in chosen:
+        unit.selected = True
+    return assemble(chosen), report(cfg, count, method, required + optional, retrieval["excluded"])
+
+
+MAX_OPTIONAL_COUNTS = 12
+
+
+def select_optional(cfg, required, optional, top_k, count, method):
+    initial = []
     used = count
     rag_count = 0
-    labels = set(snapshot)
+    labels = {unit.category for unit in required}
     for unit in optional:
         if unit.priority == 3 and rag_count >= top_k:
+            if method == "API":
+                break
             unit.reason = "已达 Top-K"
             continue
         prefix = "\n\n" if unit.category in labels else f"\n\n【{unit.category}】\n"
         cost = providers.estimate_tokens(prefix + unit.text)
         if used + cost > cfg.token_budget:
-            unit.reason = "输入 Token 预算不足"
+            if method == "API":
+                # Verify this priority boundary before filling lower-priority slots.
+                break
+            unit.reason = "本地估算超过预算"
             continue
-        chosen.append(unit)
+        initial.append(unit)
         labels.add(unit.category)
         used += cost
         rag_count += int(unit.priority == 3)
 
-    while len(chosen) > len(required):
-        snapshot = assemble(chosen)
-        count, method = providers.count_tokens(cfg, render(snapshot))
-        if count <= cfg.token_budget:
+    if method == "estimate":
+        while initial:
+            trial = required + initial
+            estimated = providers.estimate_request(render(assemble(trial)))
+            if estimated <= cfg.token_budget:
+                return trial, estimated
+            initial.pop().reason = "本地估算超过预算"
+        return required, count
+
+    chosen = list(required)
+    cursor = 0
+    rag_count = 0
+    batch_size = len(initial) or 1
+    measurements = {}
+    while cursor < len(optional):
+        if optional[cursor].priority == 3 and rag_count == top_k:
+            for unit in optional[cursor:]:
+                unit.reason = "已达 Top-K"
             break
-        chosen.pop().reason = "完整请求复核超过预算"
-    else:
-        snapshot = assemble(required)
-        # Reuse the original measurement of this exact request.
-        count, method = required_measurement
-    for unit in chosen:
-        unit.selected = True
-    return snapshot, report(cfg, count, method, required + optional, retrieval["excluded"])
+        # Recent turns precede the distance-ranked RAG candidates.
+        batch = optional[cursor:cursor + batch_size]
+        excess = sum(u.priority == 3 for u in batch) - (top_k - rag_count)
+        if excess > 0:
+            batch = batch[:-excess]
+        trial = chosen + batch
+        key = tuple(id(u) for u in trial[len(required):])
+        if key not in measurements:
+            if len(measurements) >= MAX_OPTIONAL_COUNTS:
+                for unit in optional[cursor:]:
+                    unit.reason = "复核次数已达上限，未逐条确认"
+                break
+            measured, source = providers.count_tokens(cfg, render(assemble(trial)))
+            if source != "API":
+                for unit in optional[cursor:]:
+                    unit.reason = "计数接口不可用，沿用已复核请求"
+                break
+            measurements[key] = measured
+        measured = measurements[key]
+        if measured <= cfg.token_budget:
+            chosen = trial
+            count = measured
+            rag_count += sum(u.priority == 3 for u in batch)
+        elif len(batch) > 1:
+            batch_size = len(batch) // 2
+            continue
+        else:
+            batch[0].reason = "Gemini 复核完整请求超过预算"
+        cursor += len(batch)
+        batch_size = len(optional) - cursor
+    return chosen, count

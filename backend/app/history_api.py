@@ -13,6 +13,23 @@ class Rollback(BaseModel):
     turn_id: str
 
 
+class SummaryInput(BaseModel):
+    turn_count: int
+    start_sequence: int
+    end_sequence: int
+    source_text_characters: int
+    estimated_input_tokens: int
+    input_budget: int
+
+
+class SummaryUsage(SummaryInput):
+    model_name: str
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
+    reasoning_tokens: int | None = None
+
+
 class Summary(Record):
     id: str
     start_sequence: int
@@ -21,6 +38,7 @@ class Summary(Record):
     source_fingerprint: str
     source_versions: str
     summary_content: str
+    input_report: SummaryUsage | None = None
     draft_file: str
     created_at: str
     status: str
@@ -31,6 +49,8 @@ class Progress(BaseModel):
     pending: int
     auto_summary: bool
     interval: int
+    pending_input: SummaryInput | None
+    next_batch: SummaryInput | None
 
 
 @router.post("/history/rollback")
@@ -43,12 +63,18 @@ def rollback(item: Rollback, root: ProjectPath) -> TurnInfo:
 def status(root: ProjectPath) -> Progress:
     cfg = config()
     with transaction(root) as db:
-        last, pending = history.progress(db)
+        last, _ = history.progress(db)
+        rows = history.summary_rows(db, last)
+        _, pending_input, next_batch = history.summary_input(
+            root, rows, cfg.summary_input_budget, batch=True
+        )
         return Progress(
             covered_through_sequence=last,
-            pending=pending,
+            pending=len(rows),
             auto_summary=cfg.auto_summary,
             interval=cfg.summary_interval,
+            pending_input=pending_input,
+            next_batch=next_batch,
         )
 
 
@@ -61,6 +87,11 @@ def summaries(root: ProjectPath) -> list[Summary]:
 @router.post("/summaries/generate")
 def summarize(root: ProjectPath) -> Summary:
     return history.summarize(root)
+
+
+@router.post("/summaries/{identifier}/regenerate")
+def regenerate(identifier: str, root: ProjectPath) -> Summary:
+    return history.summarize(root, replace_id=identifier)
 
 
 @router.get("/summaries/{identifier}")

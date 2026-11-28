@@ -131,6 +131,7 @@ def append(db, root, turn, kind, value, setting_files=()):
         else:
             body, model = value, "manual"
     if context_report is not None:
+        context_report["local_input_estimate"] = providers.estimate_request(task)
         result = providers.generate(cfg, task)
         body = result.text
         usage = asdict(result)

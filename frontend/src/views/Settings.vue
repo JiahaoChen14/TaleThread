@@ -17,6 +17,7 @@ const s = useStudio(),
   summaryApiKey = ref(''),
   summaries = ref<Summary[]>([]),
   progress = ref<Progress>(),
+  openedSummary = ref(''),
   tab = ref('models'),
   baseline = ref('')
 watch(
@@ -31,8 +32,23 @@ watch(
   { deep: true, flush: 'sync' },
 )
 async function stats() {
-  progress.value = await s.api('/summaries/status')
-  summaries.value = await s.api('/summaries')
+  const nextProgress = await s.api<Progress>('/summaries/status')
+  summaries.value = await s.api<Summary[]>('/summaries')
+  progress.value = nextProgress
+}
+async function runSummary(previous?: Summary) {
+  await s.run(previous ? '正在重新总结剧情' : '正在总结剧情', async () => {
+    const endpoint = previous ? '/summaries/' + previous.id + '/regenerate' : '/summaries/generate'
+    const summary = await s.api<Summary>(endpoint, 'POST')
+    openedSummary.value = summary.id
+    await stats()
+    ElMessage.success(summary.draft_file ? '总结草稿已保存' : '本次没有新增记忆')
+  })
+}
+const summaryStates: Record<string, string> = {
+  valid: '有效',
+  superseded: '已替换',
+  stale: '已过期',
 }
 async function init() {
   form.value = await s.api('/settings')
@@ -268,35 +284,81 @@ async function probe(provider: string) {
         ><label
           >间隔轮次<el-input-number v-model="form.summary_interval" :min="1" :max="1000"
         /></label>
+        <label>
+          总结输入 Token 预算
+          <el-input-number
+            v-model="form.summary_input_budget"
+            :min="500"
+            :max="500000"
+            :step="500"
+            :precision="0"
+          />
+        </label>
         <p class="hint">
           已总结至第 {{ progress?.covered_through_sequence || 0 }} 轮，当前有
           {{ progress?.pending || 0 }} 轮待总结。
         </p>
+        <template v-if="progress?.pending_input">
+          <p class="hint">
+            待总结正文共 {{ progress.pending_input.source_text_characters }} 字符，完整请求本地估算
+            {{ progress.pending_input.estimated_input_tokens }} /
+            {{ progress.pending_input.input_budget }} Token（已保存预算）。
+          </p>
+          <p v-if="!progress.next_batch" class="hint summary-warning">
+            第 {{ progress.pending_input.start_sequence }} 轮的完整输入已超预算。请提高并保存总结输入预算。
+          </p>
+          <p v-else-if="progress.next_batch.turn_count < progress.pending" class="hint summary-warning">
+            待总结内容超过预算，本次将处理第 {{ progress.next_batch.start_sequence }}–{{
+              progress.next_batch.end_sequence
+            }} 轮（{{ progress.next_batch.source_text_characters }} 字符，预计
+            {{ progress.next_batch.estimated_input_tokens }} Token）。
+          </p>
+        </template>
         <el-button
-          :disabled="!progress?.pending || !!s.busy"
-          @click="
-            s.run('正在总结剧情', async () => {
-              const summary = await s.api<Summary>('/summaries/generate', 'POST')
-              await stats()
-              ElMessage.success(summary.draft_file ? '总结草稿已保存' : '本次没有新增记忆')
-            })
-          "
+          :disabled="!progress?.next_batch || !!s.busy"
+          @click="runSummary()"
           >立即总结</el-button
         >
       </section>
       <section class="panel">
         <h2>总结历史</h2>
         <p v-if="!summaries.length" class="mini-empty">尚无总结草稿</p>
-        <details v-for="c in summaries" :key="c.id">
+        <details v-for="c in summaries" :key="c.id" :open="c.id === openedSummary">
           <summary>
             第 {{ c.start_sequence }}–{{ c.covered_through_sequence }} 轮 ·
-            {{ c.status === 'valid' ? '有效' : '已过期' }}
+            {{ summaryStates[c.status] || c.status }}
           </summary>
           <small>{{ fmtDate(c.created_at) }}</small>
+          <template v-if="c.input_report">
+            <p class="hint">
+              {{ c.input_report.model_name }} · 正文 {{ c.input_report.source_text_characters }} 字符
+              · 完整请求本地估算 {{ c.input_report.estimated_input_tokens }} /
+              {{ c.input_report.input_budget }} Token（本次预算）
+            </p>
+            <p class="hint">
+              API 用量（Token） · 输入 {{ c.input_report.prompt_tokens ?? '未返回' }} · 输出
+              {{ c.input_report.completion_tokens ?? '未返回' }} · 合计
+              {{ c.input_report.total_tokens ?? '未返回' }}
+              <template v-if="c.input_report.reasoning_tokens != null">
+                · 其中推理 {{ c.input_report.reasoning_tokens }}
+              </template>
+            </p>
+            <p
+              v-if="(c.input_report.prompt_tokens ?? 0) > c.input_report.input_budget"
+              class="hint summary-warning"
+            >
+              API 实际输入超过本次预算。
+            </p>
+          </template>
+          <p v-else class="hint">这条历史总结没有 Token 记录。</p>
           <pre>{{ c.summary_content || '本次没有新增记忆' }}</pre>
           <router-link v-if="c.draft_file" :to="{ path: '/memory', query: { file: c.draft_file } }"
             >打开草稿编辑器</router-link
           >
+          <div v-if="c.status === 'valid'">
+            <p class="hint">重新总结使用原有轮次。成功后，旧版及其关联的正式记忆会退出当前上下文与检索。</p>
+            <el-button :disabled="!!s.busy" @click="runSummary(c)">重新总结</el-button>
+          </div>
         </details>
       </section>
     </div>
@@ -305,3 +367,9 @@ async function probe(provider: string) {
     </div>
   </form>
 </template>
+
+<style scoped>
+.summary-warning {
+  color: #835314;
+}
+</style>

@@ -120,6 +120,7 @@ class Checkpoint(Base):
     source_versions: Mapped[str]
     source_fingerprint: Mapped[str]
     summary_content: Mapped[str]
+    input_report: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     draft_file: Mapped[str]
     status: Mapped[str] = mapped_column(default="valid")
     created_at: Mapped[str] = mapped_column(default=now)
@@ -162,6 +163,9 @@ def engine(path: Path):
         columns = conn.exec_driver_sql("PRAGMA table_info(generations)").mappings()
         if "context_report" not in {column["name"] for column in columns}:
             conn.exec_driver_sql("ALTER TABLE generations ADD COLUMN context_report JSON")
+        columns = conn.exec_driver_sql("PRAGMA table_info(checkpoints)").mappings()
+        if "input_report" not in {column["name"] for column in columns}:
+            conn.exec_driver_sql("ALTER TABLE checkpoints ADD COLUMN input_report JSON")
     return eng
 
 

@@ -1,4 +1,6 @@
 import json
+import pytest
+from fastapi import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
@@ -70,6 +72,16 @@ def test_official_sdks_against_local_http_stub():
                         }
                     ],
                 }
+                task = payload["messages"][0]["content"]
+                if task != "缺少用量":
+                    body["usage"] = {
+                        "prompt_tokens": 92,
+                        "completion_tokens": 24,
+                        "total_tokens": 116,
+                        "completion_tokens_details": {"reasoning_tokens": 20},
+                    }
+                if task == "截断":
+                    body["choices"][0]["finish_reason"] = "length"
             data = json.dumps(body).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -103,7 +115,9 @@ def test_official_sdks_against_local_http_stub():
             )
             generated = providers.generate(cfg, "测试粗纲")
             assert generated == providers.GenerationResult("本地测试正文", 73, 6, 80, 1, "STOP")
-            assert providers.summarize(cfg, "有效轮次") == "本地测试总结"
+            assert providers.summarize(cfg, "有效轮次") == providers.SummaryResult(
+                "本地测试总结", 92, 24, 116, 20
+            )
             assert received[0][1]["contents"][0]["parts"][0]["text"] == "测试粗纲"
             assert received[0][1]["generationConfig"] == {
                 "temperature": 0.5,
@@ -118,6 +132,9 @@ def test_official_sdks_against_local_http_stub():
             assert providers.count_tokens(cfg, "不支持")[1] == "estimate"
             assert received[1][1]["messages"][0]["content"] == "有效轮次"
             assert providers.generate(cfg, "可选统计") == providers.GenerationResult("本地测试正文")
+            assert providers.summarize(cfg, "缺少用量") == providers.SummaryResult("本地测试总结")
+            with pytest.raises(HTTPException, match="116 Token"):
+                providers.summarize(cfg, "截断")
         finally:
             server.shutdown()
             thread.join()

@@ -5,7 +5,7 @@ import ProviderErrorDetails from '../ProviderErrorDetails.vue'
 import RagStudio from '../views/RagStudio.vue'
 import Settings from '../views/Settings.vue'
 import { ElInputNumber } from 'element-plus'
-import { request } from '../lib'
+import { request, type Summary } from '../lib'
 
 it('错误详情可展开，下一次请求清除详情', async () => {
   const debug = { provider: 'ollama', status_code: 404, message: 'model missing', request_id: 'r1' }
@@ -100,6 +100,65 @@ it('从工作室读取并保存 Gemini Max Output Tokens', async () => {
     await flushPromises()
     expect(cfg).toMatchObject({ generation_max_output_tokens: 8192, token_budget: 9200 })
     expect(label.getComponent(ElInputNumber).props('modelValue')).toBe(8192)
+  } finally {
+    view.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('显示总结超预算预览并可重新总结历史范围', async () => {
+  const next = {
+    turn_count: 1, start_sequence: 2, end_sequence: 2, source_text_characters: 300,
+    estimated_input_tokens: 400, input_budget: 500,
+  }
+  const old: Summary = {
+    id: 'old', start_sequence: 1, covered_through_sequence: 1, status: 'valid',
+    draft_file: '', summary_content: '原总结', created_at: '2026-11-28T00:00:00Z',
+    input_report: null,
+  }
+  const replacement: Summary = {
+    ...old, id: 'new', summary_content: '重新提取的记忆',
+    input_report: {
+      ...next, start_sequence: 1, end_sequence: 1, model_name: 'local',
+      prompt_tokens: 505, completion_tokens: 35, total_tokens: 540, reasoning_tokens: 8,
+    },
+  }
+  let history = [old]
+  const fetch = vi.fn(async (url: string, request: RequestInit) => {
+    let data: unknown = history
+    if (url.startsWith('/api/settings?')) data = { summary_input_budget: 500 }
+    if (url.startsWith('/api/summaries/status?')) {
+      data = {
+        covered_through_sequence: 1, pending: 2,
+        pending_input: { ...next, turn_count: 2, end_sequence: 3, estimated_input_tokens: 800 },
+        next_batch: next,
+      }
+    }
+    if (url.startsWith('/api/summaries/old/regenerate?') && request.method === 'POST') {
+      history = [replacement, { ...old, status: 'superseded' }]
+      data = replacement
+    }
+    return { ok: true, json: async () => data }
+  })
+  vi.stubGlobal('fetch', fetch)
+  const view = mount(Settings, { global: { plugins: [createPinia()] } })
+  const click = (label: string) =>
+    view.findAll('button').find((button) => button.text() === label)!.trigger('click')
+  try {
+    await flushPromises()
+    await click('自动总结')
+    expect(view.text()).toContain('待总结内容超过预算')
+    expect(view.text()).toContain('这条历史总结没有 Token 记录')
+    await view.get('summary').trigger('click')
+    await click('重新总结')
+    await flushPromises()
+    expect(fetch).toHaveBeenCalledWith('/api/summaries/old/regenerate?project_id=default',
+      expect.objectContaining({ method: 'POST' }))
+    expect(view.get('details[open]').text()).toContain('重新提取的记忆')
+    expect(view.text()).toContain('输入 505')
+    expect(view.text()).toContain('合计 540')
+    expect(view.text()).toContain('API 实际输入超过本次预算')
+    expect(view.text()).toContain('已替换')
   } finally {
     view.unmount()
     vi.unstubAllGlobals()

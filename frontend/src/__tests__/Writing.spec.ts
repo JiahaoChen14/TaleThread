@@ -55,7 +55,8 @@ it('首次生成失败后重试同一轮，从当前定稿发起重写', async (
       categories: { 世界观: 68 }, selected: [{ source: 'world.md', reason: '全量世界观' }],
       excluded: [{ source: '第 1 轮', reason: '输入 Token 预算不足' }],
       candidates_token_count: 70, generation_max_output_tokens: 4096, finish_reason: 'STOP', hit_output_limit: false }
-    const v2 = { ...v1, id: 'v2', version: 2, context_report: { ...report, input_token_count: 750, token_count_method: 'API' } }
+    const v2 = { ...v1, id: 'v2', version: 2, context_report: { ...report, input_token_count: 750, token_count_method: 'API',
+      local_input_estimate: 830, preflight_token_count: 745, preflight_count_method: 'API', prompt_token_count: 750 } }
     const v3 = { ...v1, id: 'v3', version: 3, context_report: report }
     const versions = [v1, v2, v3]
     fetch.mockResolvedValueOnce(response({ ...active, outline: '最新粗纲', selected_generation_id: 'v3', versions }))
@@ -65,16 +66,17 @@ it('首次生成失败后重试同一轮，从当前定稿发起重写', async (
     expect(regenerate[0]).toContain('/turns/one/generate')
     expect(JSON.parse(regenerate[1].body)).toEqual({ outline: '最新粗纲', setting_files: ['worldbook/门.md'], expected_generation_id: 'v2' })
     await sources()
-    for (const text of ['本地估算', '988 / 12000', '世界观 · 68', 'world.md', '输入 Token 预算不足', '70 / 4096']) {
+    for (const text of ['历史输入记录：988', '输入预算：12000', '世界观 · 68', 'world.md', '输入 Token 预算不足', '70 / 4096']) {
       expect(wrapper.text()).toContain(text)
     }
     fetch.mockResolvedValueOnce(response({ ...active, selected_generation_id: 'v2', versions }))
     wrapper.getComponent(ElSelect).vm.$emit('update:modelValue', 'v2')
     await flushPromises()
     await sources()
-    expect(wrapper.text()).toContain('Gemini API 计数')
-    expect(wrapper.text()).toContain('750 / 12000')
-    expect(wrapper.text()).not.toContain('988 / 12000')
+    expect(wrapper.text()).toContain('完整请求本地估算：830')
+    expect(wrapper.text()).toContain('生成前 Gemini 计数：745')
+    expect(wrapper.text()).toContain('生成后实际输入（usage_metadata）：750')
+    expect(wrapper.text()).not.toContain('历史输入记录：988')
     expect(fetch.mock.calls.filter(([url, opts]) => url.startsWith('/api/turns?') && opts.method === 'POST')).toHaveLength(1)
   } finally {
     wrapper.unmount()

@@ -46,6 +46,11 @@ class Detail(TurnInfo):
     debug_detail: dict | None = None
 
 
+class Manuscript(BaseModel):
+    text: str
+    turn_count: int
+
+
 class CreateTurn(BaseModel):
     outline: Outline
 
@@ -96,6 +101,29 @@ def turns(root: ProjectPath) -> list[TurnInfo]:
 def turn_detail(turn_id: str, root: ProjectPath) -> Detail:
     with transaction(root) as db:
         return detail(db, require(db, Turn, turn_id))
+
+
+@router.get("/manuscript")
+def manuscript(root: ProjectPath) -> Manuscript:
+    latest = (
+        select(Generation.id)
+        .where(Generation.turn_id == Turn.id)
+        .order_by(Generation.version.desc())
+        .limit(1)
+        .correlate(Turn)
+        .scalar_subquery()
+    )
+    with transaction(root) as db:
+        parts = list(
+            db.scalars(
+                select(Generation.output_text)
+                .select_from(Turn)
+                .join(Generation, Generation.id == latest)
+                .where(Turn.status == "active")
+                .order_by(Turn.sequence)
+            )
+        )
+    return Manuscript(text="\n\n".join(parts), turn_count=len(parts))
 
 
 @router.get("/turns/{turn_id}/versions")

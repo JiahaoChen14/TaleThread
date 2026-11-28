@@ -2,9 +2,10 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElButton, ElInput, ElSelect, ElOption, ElDialog, ElTree, ElIcon, ElMessage } from 'element-plus'
-import { EditPen, MagicStick, Notebook, Plus, Tickets } from '@element-plus/icons-vue'
+import { EditPen, MagicStick, Notebook, Plus, Reading, Tickets } from '@element-plus/icons-vue'
 import { count, fmtDate, groups, kindName, num, useStudio, type Detail, type Turn } from '../lib'
 import CharacterState from './CharacterState.vue'
+import ManuscriptPreview from './ManuscriptPreview.vue'
 const attributeDirty = ref(false)
 const s = useStudio(),
   route = useRoute()
@@ -26,6 +27,7 @@ const remembered = computed(() =>
   ['世界观', '相关设定与状态', '最近剧情', '检索记忆'].filter((k) => snapshot.value[k]),
 )
 const next = ref(1)
+const manuscriptOpen = ref(false)
 type Setting = { path: string; folder: boolean }
 const settings = ref<Setting[]>([])
 const pickerOpen = ref(false)
@@ -151,8 +153,12 @@ function switchVersion(id: string) {
 <template>
   <div class="page-heading">
     <div><h1>写作台</h1></div>
-    <el-button :icon="Plus" @click="fresh" :disabled="!!s.busy">新一轮</el-button>
+    <div class="writing-actions">
+      <el-button :icon="Reading" @click="manuscriptOpen = true">全文预览</el-button>
+      <el-button :icon="Plus" @click="fresh" :disabled="!!s.busy">新一轮</el-button>
+    </div>
   </div>
+  <ManuscriptPreview v-model="manuscriptOpen" />
   <div class="writing-grid">
     <div>
       <section class="panel manuscript">
@@ -203,10 +209,13 @@ function switchVersion(id: string) {
         <div v-else-if="tab==='sources'" class="sources">
           <section v-if="report">
             <h3>上下文使用报告</h3>
-            <p>输入 {{ report.input_token_count }} / {{ report.token_budget }} Token
-              · {{ report.token_count_method === 'API' ? 'Gemini API 计数' : '本地估算' }}</p>
-            <p v-if="report.preflight_count_method === 'estimate' && report.prompt_token_count != null">发送前本地估算：{{ report.preflight_token_count }} Token</p>
-            <details open><summary>各类输入（估算 Token）</summary>
+            <p>输入预算：{{ report.token_budget }} Token</p>
+            <p v-if="report.local_input_estimate != null">完整请求本地估算：{{ report.local_input_estimate }} Token</p>
+            <p v-if="report.preflight_count_method === 'API'">生成前 Gemini 计数：{{ report.preflight_token_count }} Token</p>
+            <p v-else-if="report.preflight_count_method === 'estimate'">生成前按本地估算检查预算：{{ report.preflight_token_count }} Token</p>
+            <p v-else>历史输入记录：{{ report.input_token_count }} Token（{{ report.token_count_method }}）</p>
+            <p>生成后实际输入（usage_metadata）：{{ report.prompt_token_count ?? '未提供' }} Token</p>
+            <details open><summary>各类已选内容（本地估算，不含分区标题及分隔符）</summary>
               <p v-for="(tokens, category) in report.categories" :key="category">{{ category }} · {{ tokens }}</p>
             </details>
             <details v-for="(items, label) in { 已选入: report.selected, 排除: report.excluded, 原始快照来源: report.snapshot_sources }" :key="label" v-show="items?.length">
@@ -333,6 +342,8 @@ function switchVersion(id: string) {
 </template>
 
 <style scoped>
+.writing-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
+.writing-actions :deep(.el-button + .el-button) { margin-left: 0; }
 .setting-tree { max-height: 55vh; overflow: auto; }
 .setting-tree label { display: inline-flex; align-items: center; gap: .4rem; cursor: pointer; }
 .setting-tree input { width: auto; }

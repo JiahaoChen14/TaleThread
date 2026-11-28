@@ -27,6 +27,7 @@ interface ContextItem {
 export interface ContextReport {
   token_budget: number
   input_token_count: number
+  local_input_estimate?: number
   token_count_method: 'API' | 'estimate'
   categories: Record<string, number>
   selected: ContextItem[]
@@ -57,6 +58,21 @@ export interface Detail extends Turn {
   versions: Version[]
   warning: string
 }
+interface SummaryInput {
+  turn_count: number
+  start_sequence: number
+  end_sequence: number
+  source_text_characters: number
+  estimated_input_tokens: number
+  input_budget: number
+}
+interface SummaryUsage extends SummaryInput {
+  model_name: string
+  prompt_tokens: number | null
+  completion_tokens: number | null
+  total_tokens: number | null
+  reasoning_tokens: number | null
+}
 export interface Summary {
   id: string
   start_sequence: number
@@ -64,6 +80,7 @@ export interface Summary {
   status: string
   draft_file: string
   summary_content: string
+  input_report: SummaryUsage | null
   created_at: string
 }
 export interface Progress {
@@ -71,6 +88,8 @@ export interface Progress {
   interval: number
   covered_through_sequence: number
   auto_summary: boolean
+  pending_input: SummaryInput | null
+  next_batch: SummaryInput | null
 }
 export interface Settings {
   debug_detail?: Record<string, unknown>
@@ -91,6 +110,7 @@ export interface Settings {
   embedding_device: string
   token_budget: number
   summary_interval: number
+  summary_input_budget: number
   auto_summary: boolean
   data_dir: string
   generation_configured: boolean

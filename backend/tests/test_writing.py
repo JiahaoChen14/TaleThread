@@ -9,6 +9,26 @@ def create(c, outline="夏柔进门", pid="default"):
     return r.json()
 
 
+def test_manuscript_uses_latest_saved_version_of_each_active_turn(client):
+    first = create(client)
+    create(client, "旧时间线")
+    client.post("/api/history/rollback", json={"turn_id": first["id"]}).raise_for_status()
+    second = create(client, "新时间线")
+    client.post("/api/turns", json={"outline": "还没生成"}).raise_for_status()
+
+    first_url = f"/api/turns/{first['id']}"
+    latest = "第一轮新版\n保留换行"
+    client.post(f"{first_url}/edit", json={"output_text": latest}).raise_for_status()
+    client.post(
+        f"{first_url}/select-version", json={"generation_id": first["selected_generation_id"]}
+    ).raise_for_status()
+
+    result = client.get("/api/manuscript").raise_for_status().json()
+    assert result == {"text": latest + "\n\n" + second["versions"][0]["output_text"], "turn_count": 2}
+    client.post("/api/projects", json={"id": "other", "name": "另一部小说"}).raise_for_status()
+    assert client.get("/api/manuscript?project_id=other").json() == {"text": "", "turn_count": 0}
+
+
 def test_rewrite_selected_and_snapshot(client, monkeypatch):
     t = create(client)
     base = "/api/turns/" + t["id"]

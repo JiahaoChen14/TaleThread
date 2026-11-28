@@ -17,6 +17,14 @@ def configure(monkeypatch, budget):
     return cfg
 
 
+@pytest.mark.parametrize(("text", "expected"), [
+    ("", 0), ("灯火阑珊。", 5), ("Write the scene.", 6),
+    ("第12345章：Gemini 2!", 9), ("😀", 2),
+])
+def test_local_estimate(text, expected):
+    assert providers.estimate_tokens(text) == expected
+
+
 def test_count_service_failure_is_estimated(client, monkeypatch):
     from pydantic import SecretStr
 
@@ -28,7 +36,7 @@ def test_count_service_failure_is_estimated(client, monkeypatch):
 
     monkeypatch.setattr(providers, "gemini_client", unavailable)
     value, method = providers.count_tokens(cfg, "字 😀")
-    assert method == "estimate" and value >= len("字 😀".encode())
+    assert method == "estimate" and value == providers.estimate_request("字 😀")
     monkeypatch.setattr(writing, "config", lambda: cfg)
     version = create(client)["versions"][0]
     assert version["context_report"]["token_count_method"] == "estimate"
@@ -107,7 +115,7 @@ def hit(file, line, text, distance, **extra):
 def test_greedy_packing_and_final_recount(client, monkeypatch):
     for word in ("第一个", "第二个", "第三个"):
         create(client, word)
-    cfg = configure(monkeypatch, 500)
+    configure(monkeypatch, 500)
     rows = [
         hit("b", 1, "较弱", 0.4),
         hit("a", 2, "后来", 0.2),
@@ -121,24 +129,20 @@ def test_greedy_packing_and_final_recount(client, monkeypatch):
 
     def count(cfg, text):
         counted.append(text)
-        return (501 if "较弱" in text else 50), "API"
+        return (501 if "较弱" in text or "过长" in text else 50), "API"
 
     monkeypatch.setattr(providers, "count_tokens", count)
     version = create(client, "新轮")["versions"][0]
     report = version["context_report"]
     snap = json.loads(version["context_snapshot"])
     assert report["input_token_count"] == 50 and report["token_count_method"] == "API"
-    assert counted[-1] == context.render(snap)
-    assert snap["检索记忆"] == "[a]\n最初\n\n[a]\n后来"
+    assert context.render(snap) in counted
+    assert snap["检索记忆"] == "[a]\n最初\n\n[a]\n后来\n\n[c]\n额外"
     assert [v["reason"] for v in report["excluded"]] == [
-        "输入 Token 预算不足",
-        "完整请求复核超过预算",
-        "已达 Top-K",
+        "Gemini 复核完整请求超过预算",
+        "Gemini 复核完整请求超过预算",
     ]
     assert snap["最近剧情"].index("第一个") < snap["最近剧情"].index("第三个")
-    cfg.token_budget = 50 + providers.estimate_tokens("\n\n【最近剧情】\n第 4 轮\n定稿 新轮")
-    snap = json.loads(create(client, "第五")["versions"][0]["context_snapshot"])
-    assert snap["最近剧情"] == "第 4 轮\n定稿 新轮" and "检索记忆" not in snap
 
 
 def test_real_candidate_pool_can_fill_past_oversize_hit(client, monkeypatch):
@@ -157,11 +161,11 @@ def test_real_candidate_pool_can_fill_past_oversize_hit(client, monkeypatch):
     monkeypatch.setattr(rag, "encode", vectors)
     client.post("/api/rag/rebuild").raise_for_status()
     configure(monkeypatch, 500)
-    monkeypatch.setattr(providers, "count_tokens", lambda *_: (60, "API"))
+    monkeypatch.setattr(providers, "count_tokens", lambda _, task: (600 if "最强" in task else 60, "API"))
     version = create(client)["versions"][0]
     assert json.loads(version["context_snapshot"])["检索记忆"] == f"[{key}]\n- [关系] 次选"
     assert {r["reason"] for r in version["context_report"]["excluded"]} == {
-        "输入 Token 预算不足",
+        "Gemini 复核完整请求超过预算",
         "距离阈值",
     }
 
@@ -179,10 +183,95 @@ def test_recount_removes_rag_before_older_recent_turns(client, monkeypatch):
 
     monkeypatch.setattr(providers, "count_tokens", count)
     version = create(client, "新轮")["versions"][0]
-    assert len(measurements) == 4
-    assert "历史" in measurements[1] and "历史" not in measurements[2]
-    assert "定稿 旧轮" in measurements[2] and "定稿 旧轮" not in measurements[3]
-    assert json.loads(version["context_snapshot"])["最近剧情"] == "第 2 轮\n定稿 近轮"
+    snap = json.loads(version["context_snapshot"])
+    assert snap["最近剧情"] == "第 2 轮\n定稿 近轮" and "历史" in snap["检索记忆"]
+    assert context.render(snap) in measurements
+
+
+def test_refill_recent_and_rag_then_report_usage(client, monkeypatch):
+    create(client, "旧" * 100)
+    create(client, "新" * 100)
+    configure(monkeypatch, 100)
+    monkeypatch.setattr(rag, "search", lambda *a, **k: [hit("a", 1, "往事" * 80, 0.1)])
+    measured = {}
+
+    def count(cfg, task):
+        n = 75 + 10 * task.count("定稿") + 10 * ("往事" in task)
+        # The older turn is too expensive even without RAG.
+        n += 20 * ("旧旧" in task)
+        measured[task] = n
+        return n, "API"
+
+    def generate(cfg, task):
+        assert measured[task] == 95 <= cfg.token_budget
+        return providers.GenerationResult("新正文", prompt_token_count=96)
+
+    monkeypatch.setattr(providers, "count_tokens", count)
+    monkeypatch.setattr(providers, "generate", generate)
+    version = create(client, "结局")["versions"][0]
+    report = version["context_report"]
+    assert report["local_input_estimate"] > 100
+    assert report["preflight_token_count"] == 95 and report["prompt_token_count"] == 96
+    assert [i["source"] for i in report["selected"] if not i["required"]] == ["第 2 轮", "a"]
+    assert [(i["source"], i["reason"]) for i in report["excluded"]] == [
+        ("第 1 轮", "Gemini 复核完整请求超过预算")
+    ]
+    for category in ("最近剧情", "检索记忆"):
+        assert report["categories"][category] == sum(
+            i["estimated_tokens"] for i in report["selected"] if i["category"] == category
+        )
+
+
+def test_refill_limits_remote_trials(client, monkeypatch):
+    configure(monkeypatch, 500)
+    hits = [hit(str(i), 1, "记忆", i / 1000) for i in range(100)]
+    monkeypatch.setattr(rag, "search", lambda *a, **k: hits)
+    calls = []
+
+    def count(cfg, task):
+        calls.append(task)
+        return (501 if "【检索记忆】" in task else 40), "API"
+
+    monkeypatch.setattr(providers, "count_tokens", count)
+    version = create(client)["versions"][0]
+    assert len(calls) <= 1 + context.MAX_OPTIONAL_COUNTS
+    assert len(calls) == len(set(calls))
+    assert context.render(json.loads(version["context_snapshot"])) == calls[0]
+    assert version["context_report"]["excluded"][-1]["reason"] == "复核次数已达上限，未逐条确认"
+
+
+def test_outage_during_refill_keeps_verified_recent_turn(client, monkeypatch):
+    create(client, "旧")
+    create(client, "新")
+    configure(monkeypatch, 100)
+    calls = []
+
+    def count(cfg, task):
+        calls.append(task)
+        if "定稿 旧" in task:
+            return 20, "estimate"
+        return (98 if "定稿 新" in task else 96), "API"
+
+    monkeypatch.setattr(providers, "count_tokens", count)
+    version = create(client, "结局")["versions"][0]
+    report = version["context_report"]
+    assert context.render(json.loads(version["context_snapshot"])) == calls[1]
+    assert report["preflight_token_count"] == 98 and report["preflight_count_method"] == "API"
+    assert [(u["source"], u["reason"]) for u in report["excluded"]] == [
+        ("第 1 轮", "计数接口不可用，沿用已复核请求")
+    ]
+
+
+def test_offline_exclusion_is_reported_as_estimate(client, monkeypatch):
+    create(client, "远" * 600)
+    configure(monkeypatch, 500)
+    version = create(client, "结局")["versions"][0]
+    report = version["context_report"]
+    assert report["preflight_count_method"] == "estimate"
+    assert report["preflight_token_count"] == report["local_input_estimate"] <= 500
+    assert [(u["source"], u["reason"]) for u in report["excluded"]] == [
+        ("第 1 轮", "本地估算超过预算")
+    ]
 
 
 def test_story_order(client, monkeypatch):
@@ -245,7 +334,7 @@ def test_memory_lines_and_legacy_index(client, monkeypatch):
 
 def test_no_new_memory(client, monkeypatch):
     create(client)
-    monkeypatch.setattr(providers, "summarize", lambda *_: "")
+    monkeypatch.setattr(providers, "summarize", lambda *_: providers.SummaryResult(""))
     cp = client.post("/api/summaries/generate").json()
     assert cp["draft_file"] == "" and client.get("/api/summaries/status").json()["pending"] == 0
     assert not list((workspace() / "memory/drafts").iterdir())
@@ -256,15 +345,20 @@ def test_migration_preserves_versions_and_is_repeatable(client):
     turn = create(client)
     base = "/api/turns/" + turn["id"]
     versions = client.post(base + "/rewrite", json={"revision_prompt": "改写"}).json()["versions"]
+    checkpoint = client.post("/api/summaries/generate").json()
     root = workspace()
     engine(root).dispose()
     engine.cache_clear()
     # This is the temporary project created by the client fixture.
     with sqlite3.connect(root / "database/novel.db") as db:
         db.execute("ALTER TABLE generations DROP COLUMN context_report")
+        db.execute("ALTER TABLE checkpoints DROP COLUMN input_report")
     for _ in range(2):
         actual = client.get(base).json()["versions"]
         assert actual == [{**v, "context_report": None} for v in versions]
+        assert client.get("/api/summaries/" + checkpoint["id"]).json() == {
+            **checkpoint, "input_report": None
+        }
         engine(root).dispose()
         engine.cache_clear()
     assert client.post(

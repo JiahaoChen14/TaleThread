@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from fastapi import HTTPException
 
@@ -86,9 +87,29 @@ class GenerationResult:
     finish_reason: str | None = None
 
 
+_TOKEN_RUN = re.compile(r"[A-Za-z]+|[0-9]+|[^\S\n]+|\n+|.", re.DOTALL)
+
+
 def estimate_tokens(text):
-    # A conservative byte-level estimate, including for uncommon Unicode characters.
-    return len(text.encode("utf-8"))
+    """Approximate text pieces without loading a model-specific vocabulary."""
+    total = 0
+    for match in _TOKEN_RUN.finditer(text):
+        run = match[0]
+        first = run[0]
+        if first.isascii() and first.isalpha():
+            total += (len(run) + 3) // 4
+        elif first.isascii() and first.isdigit():
+            total += (len(run) + 2) // 3
+        elif first.isspace():
+            # Ordinary spaces often belong to the following word.
+            total += len(run) if first == "\n" else len(run) // 4
+        else:
+            total += 2 if ord(first) > 0xFFFF else 1
+    return max(int(bool(text)), total)
+
+
+def estimate_request(task):
+    return estimate_tokens(task) + 8
 
 
 def count_tokens(cfg, task):
@@ -100,7 +121,7 @@ def count_tokens(cfg, task):
                     return count.total_tokens, "API"
         except Exception:
             pass  # Some gateways implement generateContent only.
-    return estimate_tokens(task) + 8, "estimate"
+    return estimate_request(task), "estimate"
 
 
 def gemini_client(cfg, timeout=180000):
@@ -159,6 +180,15 @@ def generate(cfg, task, capabilities=None):
     )
 
 
+@dataclass
+class SummaryResult:
+    text: str
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
+    reasoning_tokens: int | None = None
+
+
 def summarize(cfg, task):
     from openai import OpenAI
 
@@ -177,10 +207,23 @@ def summarize(cfg, task):
                 messages=[{"role": "user", "content": task}],
                 **params,
             )
-            body = res.choices[0].message.content
+            choice = res.choices[0]
+            body = choice.message.content
     except Exception as exc:
         raise failure("deepseek", exc, cfg) from None
-    return (body or "").strip()
+    usage = res.usage
+    if choice.finish_reason not in (None, "stop") or getattr(choice.message, "refusal", None):
+        detail = f"总结未完整返回（{choice.finish_reason or 'refusal'}），可以重试"
+        if usage is not None and usage.total_tokens is not None:
+            detail += f"。本次 API 已用 {usage.total_tokens} Token"
+        raise HTTPException(502, detail)
+    return SummaryResult(
+        (body or "").strip(),
+        getattr(usage, "prompt_tokens", None),
+        getattr(usage, "completion_tokens", None),
+        getattr(usage, "total_tokens", None),
+        getattr(getattr(usage, "completion_tokens_details", None), "reasoning_tokens", None),
+    )
 
 
 def checked(body, provider):
