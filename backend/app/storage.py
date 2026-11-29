@@ -16,7 +16,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from .config import ROOT, atomic_text, config
 
 locks = defaultdict(RLock)
-GROUPS = ("events", "characters", "organizations", "locations", "world", "summaries", "drafts")
+GROUPS = ("events", "characters", "organizations", "locations", "items", "world", "summaries", "drafts")
 
 
 def now():
@@ -103,6 +103,38 @@ class AttributeChange(Base):
     value: Mapped[object] = mapped_column(JSON)
 
 
+class ItemDefinition(Base):
+    __tablename__ = "item_definitions"
+    id: Mapped[str] = mapped_column(primary_key=True, default=uid)
+    name: Mapped[str] = mapped_column(unique=True)
+    folder_path: Mapped[str] = mapped_column(server_default="")
+    sort_order: Mapped[int] = mapped_column(default=0)
+    enabled: Mapped[bool] = mapped_column(default=True)
+
+
+class InitialItem(Base):
+    __tablename__ = "inventory_initial_items"
+    item_id: Mapped[str] = mapped_column(ForeignKey("item_definitions.id"), primary_key=True)
+    quantity: Mapped[int | float] = mapped_column(JSON, default=0)
+    description: Mapped[str] = mapped_column(default="")
+
+
+class ItemChange(Base):
+    __tablename__ = "inventory_item_changes"
+    __table_args__ = (
+        ForeignKeyConstraint(["generation_id", "turn_id"], ["generations.id", "generations.turn_id"]),
+        CheckConstraint("operation IN ('SET_QUANTITY','DELTA_QUANTITY','SET_DESCRIPTION')"),
+        CheckConstraint("operation_order >= 0"),
+        Index("inventory_change_item", "item_id"),
+    )
+    generation_id: Mapped[str] = mapped_column(ForeignKey("generations.id"), primary_key=True)
+    item_id: Mapped[str] = mapped_column(ForeignKey("item_definitions.id"), primary_key=True)
+    operation_order: Mapped[int] = mapped_column(primary_key=True)
+    turn_id: Mapped[str] = mapped_column(ForeignKey("turns.id"), index=True)
+    operation: Mapped[str]
+    value: Mapped[object] = mapped_column(JSON)
+
+
 class MemoryRevision(Base):
     __tablename__ = "memory_revisions"
     path: Mapped[str] = mapped_column(primary_key=True)
@@ -166,6 +198,9 @@ def engine(path: Path):
         columns = conn.exec_driver_sql("PRAGMA table_info(checkpoints)").mappings()
         if "input_report" not in {column["name"] for column in columns}:
             conn.exec_driver_sql("ALTER TABLE checkpoints ADD COLUMN input_report JSON")
+        columns = conn.exec_driver_sql("PRAGMA table_info(item_definitions)").mappings()
+        if "folder_path" not in {column["name"] for column in columns}:
+            conn.exec_driver_sql("ALTER TABLE item_definitions ADD COLUMN folder_path TEXT NOT NULL DEFAULT ''")
     return eng
 
 

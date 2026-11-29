@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from . import providers, rag
 from .files import SETTING_PREFIXES, documents, prompt, setting_terms
+from .inventory_state import SOURCE as INVENTORY_SOURCE, section as inventory_section
 from .storage import Checkpoint, Generation, Turn
 
 
@@ -81,6 +82,8 @@ def check_required(cfg, task, units, label):
 
 def build_context(db, root, sequence, outline, cfg, setting_files=()):
     pending_files = set(setting_files)
+    include_inventory = INVENTORY_SOURCE in pending_files
+    pending_files.discard(INVENTORY_SOURCE)
     required = [
         Unit(label, f"prompts/{name}.md", prompt(root, name), 0, "项目提示词")
         for label, name in (
@@ -136,6 +139,11 @@ def build_context(db, root, sequence, outline, cfg, setting_files=()):
                     identifier = profiles[unit.source]
                     unit.metadata["character_id"] = identifier
                     unit.text += blocks[identifier]
+    if include_inventory:
+        required.append(Unit(
+            "相关设定与状态", INVENTORY_SOURCE, inventory_section(db, sequence - 1),
+            1, "手动选择主角物品清单", (INVENTORY_SOURCE,), {"source_type": "dynamic_inventory"},
+        ))
     snapshot = assemble(required)
     label = (
         "P0 提示词与粗纲"

@@ -7,7 +7,7 @@ const s = useStudio(),
   list = ref<Turn[]>([]),
   current = ref<Detail>(),
   preview = ref(''),
-  filter = ref('全部')
+  filter = ref('当前时间线')
 const visible = computed(() =>
   list.value.filter(
     (t) =>
@@ -54,12 +54,20 @@ async function select() {
     await load(current.value!.id)
   })
 }
+async function archivePending() {
+  const turn = current.value
+  if (turn?.status !== 'pending') return
+  await s.run('归档待生成轮次', async () => {
+    await s.api('/turns/' + turn.id + '/archive', 'POST')
+    await load(filter.value === '全部' ? turn.id : undefined)
+  })
+}
 onMounted(() => s.run('读取创作历史', () => load()))
 </script>
 <template>
   <div class="page-heading">
     <div><h1>创作历史</h1></div>
-    <span class="folio">{{ list.length }} 个轮次</span>
+    <span class="folio">{{ visible.length }} 个轮次</span>
   </div>
   <div class="library-grid">
     <section class="panel">
@@ -94,8 +102,6 @@ onMounted(() => s.run('读取创作历史', () => load()))
         <h2>第 {{ num(current.sequence) }} 轮</h2>
         <span class="folio">{{ stateName[current.status] }}</span>
       </header>
-      <h3>剧情粗纲</h3>
-      <p class="preserve">{{ version?.outline || current.outline }}</p>
       <label v-if="current.versions.length"
         >版本预览<el-select v-model="preview" aria-label="预览版本"
           ><el-option
@@ -109,11 +115,7 @@ onMounted(() => s.run('读取创作历史', () => load()))
               kindName[v.kind] +
               (v.id === current.selected_generation_id ? ' · 当前有效' : '')
             " /></el-select></label
-      ><template v-if="version"
-        ><p class="hint">{{ version.model_name }} · {{ fmtDate(version.created_at) }}</p>
-        <p v-if="version.revision_prompt">修改要求 · {{ version.revision_prompt }}</p>
-        <pre class="reading">{{ version.output_text }}</pre>
-      </template>
+      >
       <div v-if="current.status !== 'archived'" class="actions">
         <el-button
           v-if="version && preview !== current.selected_generation_id"
@@ -125,7 +127,17 @@ onMounted(() => s.run('读取创作历史', () => load()))
         ><el-button v-if="current.status === 'active'" :disabled="!!s.busy" @click="rollback"
           >回滚到此轮</el-button
         >
+        <el-button v-if="current.status === 'pending'" :disabled="!!s.busy" @click="archivePending"
+          >归档待生成</el-button
+        >
       </div>
+      <h3>剧情粗纲</h3>
+      <p class="preserve">{{ version?.outline || current.outline }}</p>
+      <template v-if="version">
+        <p class="hint">{{ version.model_name }} · {{ fmtDate(version.created_at) }}</p>
+        <p v-if="version.revision_prompt">修改要求 · {{ version.revision_prompt }}</p>
+        <pre class="reading">{{ version.output_text }}</pre>
+      </template>
     </section>
     <section v-else class="panel centered">
       <el-icon class="big-icon"><Clock /></el-icon>

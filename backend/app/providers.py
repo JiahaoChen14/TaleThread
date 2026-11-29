@@ -200,8 +200,6 @@ def summarize(cfg, task):
         with OpenAI(
             api_key=key, base_url=str(cfg.summary_base_url), timeout=180, max_retries=0
         ) as client:
-            if cfg.summary_model not in {m.id for m in client.models.list()}:
-                raise ValueError("模型未出现在此账户可用模型列表")
             res = client.chat.completions.create(
                 model=cfg.summary_model,
                 messages=[{"role": "user", "content": task}],

@@ -54,7 +54,10 @@ def test_p0_over_budget_does_not_create_version(client, monkeypatch):
 
 def test_required_context_is_atomic(client, monkeypatch):
     cfg = configure(monkeypatch, 12000)
-    paths = ["memory/world/a.md", "memory/world/b.md", "worldbook/a.md", "memory/characters/a.md"]
+    paths = [
+        "memory/world/a.md", "memory/world/b.md", "worldbook/a.md",
+        "memory/characters/a.md", "memory/items/a.md",
+    ]
     for key in paths:
         save(
             client, key, "---\nname: 不匹配\nkeywords: [门, 未出现]\n---\n全文结尾"
@@ -63,7 +66,7 @@ def test_required_context_is_atomic(client, monkeypatch):
     turn = create(client)
     snap = json.loads(turn["versions"][0]["context_snapshot"])
     assert all(key in context.render(snap) for key in paths)
-    assert context.render(snap).count("全文结尾") == 4 and "仅名称" not in context.render(snap)
+    assert context.render(snap).count("全文结尾") == len(paths) and "仅名称" not in context.render(snap)
     base = "/api/turns/" + turn["id"]
     cfg.token_budget = 20
     monkeypatch.setattr(rag, "search", lambda *a, **k: pytest.fail("required budget failed first"))

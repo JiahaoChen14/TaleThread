@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage, ElDialog, ElTree } from 'element-plus'
-import { useStudio, type Detail } from '../lib'
+import { compareFilePaths, useStudio, type Detail } from '../lib'
 
 type Val = string | number | null
 type Definition = {
@@ -71,7 +71,7 @@ const visible = computed(() =>
         (!p.archived || (!props.generation && showArchived.value)) &&
         (p.name.toLowerCase().includes(searchTerm.value) || p.path.toLowerCase().includes(searchTerm.value)),
     )
-    .sort((a, b) => Number(!!loaded(b)) - Number(!!loaded(a))),
+    .sort((a, b) => compareFilePaths(a.path, b.path)),
 )
 type PersonNode = { id: string; label: string; person?: Profile; children?: PersonNode[] }
 const directory = computed(() => {

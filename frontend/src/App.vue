@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElButton, ElDialog, ElInput, ElMessage, ElOption, ElSelect, ElIcon } from 'element-plus'
 import {
@@ -25,6 +25,7 @@ const nav = [
     icon: Collection,
   })),
   { path: '/characters', label: '角色属性', icon: Collection },
+  { path: '/inventory', label: '角色物品', icon: Collection },
   { path: '/rag', label: 'RAG Studio', icon: Collection },
   { path: '/settings', label: '工作室设置', icon: Setting },
 ]
@@ -40,6 +41,11 @@ async function init() {
   ready.value = store.online
 }
 onMounted(init)
+function protectDraft(event: BeforeUnloadEvent) {
+  if (store.dirty) event.preventDefault()
+}
+onMounted(() => window.addEventListener('beforeunload', protectDraft))
+onUnmounted(() => window.removeEventListener('beforeunload', protectDraft))
 async function change(id: string) {
   if (!store.permitDiscard()) return
   await openProject(id, route.path)

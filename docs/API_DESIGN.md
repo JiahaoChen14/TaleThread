@@ -25,6 +25,27 @@
 |GET characters/{cid}/history|through 指定截止轮次，inactive 包含失效操作，attribute_id 筛选历史|
 |GET / PUT characters/{cid}/versions/{gid}/{aid}|读取版本操作与编辑标记，或以有序数组原子替换。前端回传 expected_revision，版本或前置值发生变化时返回 409|
 |PUT characters/{cid}/relink|传入 replacement_id，将归档人物关联到尚无属性记录的活动文件|
+
+## 角色物品接口
+
+路径以 `/api/inventory` 为前缀，使用通用的 `project_id` 查询参数。
+
+|方法与路径|用途|
+|---|---|
+|GET /api/inventory|返回 `definitions`、`initial`、`values`、有效轮次的 `sequence` 和 `turn_id`，以及回放 `warnings`。可传 `through` 查询截至指定轮号的状态。|
+|POST /definitions · PUT /definitions/{id}|创建或编辑定义。字段为 `name`、`folder_path`、`sort_order` 和 `enabled`，改名或移动保留 ID。|
+|DELETE /definitions/{id}|删除无记录的物品。已有初始状态或版本记录时返回 409，可将定义停用。|
+|PUT /initial/{item_id}|保存完整初始状态 `{quantity, description}`，返回回放警告。|
+|GET /history|查询 `values` 和 `history`。可传 `through`、`turn_id`、`item_id`，以及 `status=active\|inactive\|archived\|all`，默认 `active`。|
+|GET /versions/{generation_id}/{item_id}|返回 `active`、轮前状态 `before`、有序 `operations` 和 `revision`。|
+|PUT /versions/{generation_id}/{item_id}|按请求数组顺序替换该物品的操作，每项含 `operation` 和 `value`。返回新 `revision` 及后续回放 `warnings`。|
+|DELETE /versions/{generation_id}/{item_id}|清空该物品在指定版本的操作，返回新 `revision` 及后续回放 `warnings`。|
+
+版本操作写接口要求查询参数 `expected_revision`。版本已失效、轮前状态或已保存操作变更时返回 409。数量必须为有限 JSON 数字，数量结果不可为负。描述接受原样文本，空字符串用于清空。因前序变更而无法应用的后续操作会跳过，历史行保留该操作、前后值和 `warning`。
+
+新增或编辑物品时，可传入 `folder_path`，例如 `补给/饮品`。空字符串将物品放入「未归类」。编辑请求省略该字段时沿用当前目录。
+
+生成正文时可在 `setting_files` 中传入 `virtual:inventory`。生成或刷新清单时，该虚拟来源计入必要上下文和上下文报告。
 |PATCH memory/files/{path}|传入同目录的新 path，重命名人物文件|
 
 写入操作接受 DIRECT、SUBTRACT、DIVIDE 作为输入方式，并转换为三种持久化操作。历史行返回状态、参数及异常原因；只有有效时间线返回可计算的前后值。

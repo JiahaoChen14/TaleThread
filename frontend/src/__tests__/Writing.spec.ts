@@ -32,11 +32,17 @@ it('首次生成失败后重试同一轮，从当前定稿发起重写', async (
     await wrapper.get('textarea[aria-label="剧情粗纲"]').setValue(turn.outline)
     await click('生成正文')
     expect(wrapper.get('[role="alert"]').text()).toContain('测试服务暂时不可用')
+    expect(JSON.parse(fetch.mock.calls[2]![1].body)).not.toHaveProperty('setting_files')
     await click('生成正文')
     expect((wrapper.get('textarea[aria-label="小说正文"]').element as HTMLTextAreaElement).value).toBe('门开了。')
     await click('选择设定文件')
     await wrapper.get('.el-tree-node__content').trigger('click')
     await wrapper.get('input[value="worldbook/门.md"]').setValue(true)
+    const dynamicGroup = wrapper.findAll('.el-tree-node__content').find(node => node.text() === '动态状态')!
+    await dynamicGroup.trigger('click')
+    const inventory = wrapper.get<HTMLInputElement>('input[value="virtual:inventory"]')
+    expect(inventory.element.checked).toBe(false)
+    await inventory.setValue(true)
     await click('确认选择')
     const draft = '她慢慢推开门。'
     await wrapper.get('textarea[aria-label="小说正文"]').setValue(draft)
@@ -64,7 +70,7 @@ it('首次生成失败后重试同一轮，从当前定稿发起重写', async (
     await click('按粗纲重新生成')
     const regenerate = fetch.mock.calls[fetch.mock.calls.length - 1]!
     expect(regenerate[0]).toContain('/turns/one/generate')
-    expect(JSON.parse(regenerate[1].body)).toEqual({ outline: '最新粗纲', setting_files: ['worldbook/门.md'], expected_generation_id: 'v2' })
+    expect(JSON.parse(regenerate[1].body)).toEqual({ outline: '最新粗纲', setting_files: ['worldbook/门.md', 'virtual:inventory'], expected_generation_id: 'v2' })
     await sources()
     for (const text of ['历史输入记录：988', '输入预算：12000', '世界观 · 68', 'world.md', '输入 Token 预算不足', '70 / 4096']) {
       expect(wrapper.text()).toContain(text)
@@ -78,6 +84,11 @@ it('首次生成失败后重试同一轮，从当前定稿发起重写', async (
     expect(wrapper.text()).toContain('生成后实际输入（usage_metadata）：750')
     expect(wrapper.text()).not.toContain('历史输入记录：988')
     expect(fetch.mock.calls.filter(([url, opts]) => url.startsWith('/api/turns?') && opts.method === 'POST')).toHaveLength(1)
+    await click('新一轮')
+    fetch.mockResolvedValueOnce(response([]))
+    await click('选择设定文件')
+    await wrapper.findAll('.el-tree-node__content').find(node => node.text() === '动态状态')!.trigger('click')
+    expect(wrapper.get<HTMLInputElement>('input[value="virtual:inventory"]').element.checked).toBe(false)
   } finally {
     wrapper.unmount()
     vi.unstubAllGlobals()

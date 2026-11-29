@@ -2,14 +2,15 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElButton, ElInput, ElTree, ElMessage, ElMessageBox } from 'element-plus'
-import { useStudio, groups } from '../lib'
+import { compareFilePaths, useStudio, groups } from '../lib'
 const s = useStudio(),
   route = useRoute()
+const memoryGroups: Record<string, string> = { ...groups, 'memory/events': '历史事件' }
 const category = ref(
   String(
     route.query.group ||
-      Object.keys(groups).find((k) => String(route.query.file).startsWith(k + '/')) ||
-      'memory/events',
+      Object.keys(memoryGroups).find((k) => String(route.query.file).startsWith(k + '/')) ||
+      'memory/items',
   ),
 )
 const listing = ref<{ path: string; folder: boolean }[]>([])
@@ -25,14 +26,18 @@ const filter = ref('')
 const nodes = computed(() => {
   const root: Node = {
     path: category.value,
-    label: groups[category.value] || '',
+    label: memoryGroups[category.value] || '',
     folder: true,
     children: [],
   }
   const lookup = new Map([[root.path, root]])
   for (const row of listing.value
     .filter((r) => r.path.startsWith(root.path + '/'))
-    .sort((a, b) => a.path.length - b.path.length)) {
+    .sort((a, b) =>
+      root.path === 'memory/characters'
+        ? compareFilePaths(a.path, b.path)
+        : a.path.length - b.path.length,
+    )) {
     const parent = lookup.get(row.path.slice(0, row.path.lastIndexOf('/')))
     const node = { ...row, label: row.path.split('/').at(-1)!, children: [] }
     if (row.folder || row.path.includes(filter.value)) parent?.children.push(node)
@@ -91,7 +96,7 @@ function url(k: string) {
 async function open(k: string) {
   const file = await s.api<{ content: string; fingerprint: string; notice: string }>(url(k))
   notice.value = file.notice
-  category.value = Object.keys(groups).find((group) => k.startsWith(group + '/')) || category.value
+  category.value = Object.keys(memoryGroups).find((group) => k.startsWith(group + '/')) || category.value
   folder.value = k.slice(0, k.lastIndexOf('/'))
   key.value = k
   filename.value = k.split('/').at(-1)!

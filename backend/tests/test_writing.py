@@ -29,6 +29,21 @@ def test_manuscript_uses_latest_saved_version_of_each_active_turn(client):
     assert client.get("/api/manuscript?project_id=other").json() == {"text": "", "turn_count": 0}
 
 
+def test_archive_pending_turn_with_same_sequence_as_active_turn(client):
+    pending = client.post("/api/turns", json={"outline": "待生成粗纲"}).raise_for_status().json()
+    active = create(client)
+    assert pending["sequence"] == active["sequence"]
+
+    base = f"/api/turns/{pending['id']}"
+    archived = client.post(f"{base}/archive").raise_for_status().json()
+    assert archived == {**pending, "status": "archived"}
+    assert client.post(f"{base}/archive").json() == archived
+    assert client.post(f"{base}/generate", json={}).status_code == 409
+    assert client.post(f"/api/turns/{active['id']}/archive").status_code == 409
+    assert client.get(f"/api/turns/{active['id']}").json() == active
+    assert archived in client.get("/api/history").json()
+
+
 def test_rewrite_selected_and_snapshot(client, monkeypatch):
     t = create(client)
     base = "/api/turns/" + t["id"]

@@ -9,7 +9,14 @@ from .storage import GROUPS, MemoryRevision, Turn, confined
 
 ALLOWED = {"worldbook", "prompts"} | {"memory/" + group for group in GROUPS}
 EXTENSIONS = {".md", ".yaml", ".yml"}
-SETTING_PREFIXES = ("memory/world/", "memory/characters/", "memory/organizations/", "memory/locations/", "worldbook/")
+SETTING_PREFIXES = (
+    "memory/world/",
+    "memory/characters/",
+    "memory/organizations/",
+    "memory/locations/",
+    "memory/items/",
+    "worldbook/",
+)
 
 
 def setting_terms(meta):
@@ -118,6 +125,7 @@ def revision(db, key, content, reaffirm=False):
             "memory/characters/",
             "memory/organizations/",
             "memory/locations/",
+            "memory/items/",
         )
     ):
         return None

@@ -5,8 +5,10 @@ import { ElButton, ElInput, ElSelect, ElOption, ElDialog, ElTree, ElIcon, ElMess
 import { EditPen, MagicStick, Notebook, Plus, Reading, Tickets } from '@element-plus/icons-vue'
 import { count, fmtDate, groups, kindName, num, useStudio, type Detail, type Turn } from '../lib'
 import CharacterState from './CharacterState.vue'
+import Inventory from './Inventory.vue'
 import ManuscriptPreview from './ManuscriptPreview.vue'
 const attributeDirty = ref(false)
+const inventoryDirty = ref(false)
 const s = useStudio(),
   route = useRoute()
 const turn = ref<Detail>(),
@@ -29,11 +31,12 @@ const remembered = computed(() =>
 const next = ref(1)
 const manuscriptOpen = ref(false)
 type Setting = { path: string; folder: boolean }
+const inventorySource = 'virtual:inventory'
 const settings = ref<Setting[]>([])
 const pickerOpen = ref(false)
 const checkedFiles = ref<string[]>([])
 const attached = ref<string[]>([])
-type SettingNode = { path: string; label: string; file?: Setting; children: SettingNode[] }
+type SettingNode = { path: string; label: string; selectable?: boolean; children: SettingNode[] }
 const directoryTree = computed(() => {
   const root: SettingNode = { path: '', label: '', children: [] }
   const nodes = new Map<string, SettingNode>()
@@ -52,30 +55,34 @@ const directoryTree = computed(() => {
       }
       parent = node
     }
-    parent.file = file
+    parent.selectable = true
   }
+  root.children.push({ path: 'dynamic-state', label: '动态状态', children: [
+    { path: inventorySource, label: '主角物品清单', selectable: true, children: [] },
+  ] })
   return root.children
 })
 async function openPicker() {
   await action('读取设定文件', async () => {
-    settings.value = (await s.api<Setting[]>('/memory/tree')).filter(item => !item.folder && /^(worldbook|memory\/(world|characters|organizations|locations))\//.test(item.path))
+    settings.value = (await s.api<Setting[]>('/memory/tree')).filter(item => !item.folder && /^(worldbook|memory\/(world|characters|organizations|locations|items))\//.test(item.path))
     checkedFiles.value = [...attached.value]
     pickerOpen.value = true
   })
 }
 watch(
-  [outline, body, revision, attributeDirty],
+  [outline, body, revision, attributeDirty, inventoryDirty],
   () => {
     s.dirty =
       outline.value !== (turn.value?.outline || '') ||
       body.value !== (selected.value?.output_text || '') ||
-      !!revision.value || attributeDirty.value
+      !!revision.value || attributeDirty.value || inventoryDirty.value
   },
   { flush: 'sync' },
 )
 function show(d: Detail) {
   pickerOpen.value = false
   attributeDirty.value = false
+  inventoryDirty.value = false
   turn.value = d
   outline.value = d.outline
   body.value = selected.value?.output_text || ''
@@ -108,6 +115,7 @@ function fresh() {
   pickerOpen.value = false
   attached.value = []
   attributeDirty.value = false
+  inventoryDirty.value = false
   turn.value = undefined
   outline.value = ''
   body.value = ''
@@ -117,7 +125,7 @@ function fresh() {
   s.dirty = false
 }
 async function generate() {
-  if ((attributeDirty.value || body.value !== (selected.value?.output_text || '')) && !s.permitDiscard()) return
+  if ((attributeDirty.value || inventoryDirty.value || body.value !== (selected.value?.output_text || '')) && !s.permitDiscard()) return
   await action('正在生成正文', async () => {
     if (!turn.value) {
       const t = await s.api<Turn>('/turns', 'POST', { outline: outline.value })
@@ -135,7 +143,7 @@ async function generate() {
   })
 }
 async function update(op: string, data: Record<string, string>, label: string) {
-  if (!turn.value || (op !== 'select-version' && attributeDirty.value && !s.permitDiscard())) return
+  if (!turn.value || (op !== 'select-version' && (attributeDirty.value || inventoryDirty.value) && !s.permitDiscard())) return
   await action(label, async () => {
     show(
       await s.api<Detail>('/turns/' + turn.value!.id + '/' + op, 'POST', {
@@ -147,7 +155,7 @@ async function update(op: string, data: Record<string, string>, label: string) {
   })
 }
 function switchVersion(id: string) {
-  if (s.permitDiscard()) update('select-version', { generation_id: id }, '切换版本')
+  if (id !== selected.value?.id && s.permitDiscard()) update('select-version', { generation_id: id }, '切换版本')
 }
 </script>
 <template>
@@ -170,10 +178,12 @@ function switchVersion(id: string) {
           <span class="folio">第 {{ num(turn?.sequence || next) }} 轮</span>
         </header>
         <div class="tabs">
-          <button :class="{ active: tab === 'text' }" @click="tab = 'text'">正文</button
-          ><button :class="{ active: tab === 'sources' }" @click="tab = 'sources'">
+          <button :class="{ active: tab === 'text' }" :disabled="!!s.busy" @click="tab = 'text'">正文</button
+          ><button :class="{ active: tab === 'sources' }" :disabled="!!s.busy" @click="tab = 'sources'">
             引用记忆 <small>{{ remembered.length }}</small></button
-          ><button v-if="selected && turn?.status==='active'" :class="{active:tab==='attributes'}" @click="tab='attributes'">角色属性</button><el-select
+          ><button v-if="selected && turn?.status==='active'" :class="{active:tab==='attributes'}" :disabled="!!s.busy" @click="tab='attributes'">角色属性</button>
+          <button v-if="selected && turn?.status==='active'" :class="{active:tab==='inventory'}" :disabled="!!s.busy" @click="tab='inventory'">角色物品</button>
+          <el-select
             v-if="selected"
             aria-label="有效版本"
             :model-value="selected.id"
@@ -188,6 +198,7 @@ function switchVersion(id: string) {
           /></el-select>
         </div>
         <CharacterState v-if="selected && turn?.status==='active' && (tab==='attributes'||attributeDirty)" v-show="tab==='attributes'" :key="selected.id" :generation="selected.id" :sequence="turn.sequence" :snapshot="selected.context_snapshot" :loaded="(report?.snapshot_sources || report?.selected || []).flatMap(item=>item.character_id?[item.character_id]:[])" @dirty="attributeDirty=$event" />
+        <Inventory v-if="selected && turn?.status==='active' && (tab==='inventory'||inventoryDirty)" v-show="tab==='inventory'" :key="'inventory-' + selected.id" :generation="selected.id" :sequence="turn.sequence" @dirty="inventoryDirty=$event" />
         <template v-if="tab === 'text'">
           <textarea
             v-if="selected"
@@ -220,7 +231,7 @@ function switchVersion(id: string) {
             </details>
             <details v-for="(items, label) in { 已选入: report.selected, 排除: report.excluded, 原始快照来源: report.snapshot_sources }" :key="label" v-show="items?.length">
               <summary>{{ label }}（{{ items?.length }}）</summary>
-              <p v-for="(item, i) in items" :key="i">{{ item.source }}<span v-if="item.line_index"> 第 {{ item.line_index }} 行</span>
+              <p v-for="(item, i) in items" :key="i">{{ item.source === inventorySource ? '主角物品清单' : item.source }}<span v-if="item.line_index"> 第 {{ item.line_index }} 行</span>
                 · {{ item.category }} {{ item.memory_type }} · {{ item.reason }}
                 <span v-if="item.estimated_tokens != null"> · 估算 {{ item.estimated_tokens }} Token</span>
                 <span v-if="item.distance != null"> · Distance {{ item.distance.toFixed(4) }}</span>
@@ -286,7 +297,7 @@ function switchVersion(id: string) {
         <el-dialog v-model="pickerOpen" title="选择设定文件" width="min(36rem, 94vw)" destroy-on-close>
           <el-tree :data="directoryTree" node-key="path" class="setting-tree" empty-text="当前作品还没有设定文件">
             <template #default="{ data }">
-              <label v-if="data.file" @click.stop>
+              <label v-if="data.selectable" @click.stop>
                 <input type="checkbox" v-model="checkedFiles" :value="data.path" />
                 {{ data.label }}
               </label>
@@ -294,7 +305,7 @@ function switchVersion(id: string) {
             </template>
           </el-tree>
           <template #footer>
-            <span>已选 {{ checkedFiles.length }} 个文件</span>
+            <span>已选 {{ checkedFiles.length }} 项</span>
             <el-button @click="attached = [...checkedFiles]; pickerOpen = false">确认选择</el-button>
           </template>
         </el-dialog>

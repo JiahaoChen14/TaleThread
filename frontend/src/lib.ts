@@ -138,13 +138,26 @@ export const kindName: Record<string, string> = {
 }
 
 export const debugDetail = ref<Record<string, unknown> | null>(null)
+const filenameOrder = new Intl.Collator(undefined, { numeric: true })
+
+export function compareFilePaths(left: string, right: string) {
+  const leftParts = left.split('/')
+  const rightParts = right.split('/')
+  for (const [index, part] of leftParts.entries()) {
+    const other = rightParts[index]
+    if (other === undefined) return 1
+    if (part !== other) return filenameOrder.compare(part, other) || (part < other ? -1 : 1)
+  }
+  return leftParts.length - rightParts.length
+}
+
 export const groups: Record<string, string> = {
   'memory/world': '世界观',
   worldbook: '世界书',
   'memory/characters': '人物设定',
   'memory/organizations': '组织设定',
   'memory/locations': '地点设定',
-  'memory/events': '历史事件',
+  'memory/items': '物品设定',
   'memory/summaries': '正式总结',
   'memory/drafts': '总结草稿',
   prompts: 'Prompt 管理',

@@ -6,6 +6,7 @@ from . import providers
 from .config import config
 from .context import Unit, build_context, check_required, render, report
 from .files import files, prompt, read, revision
+from .inventory_state import SOURCE as INVENTORY_SOURCE, section as inventory_section
 from .storage import Checkpoint, MemoryRevision, Turn, Generation
 
 
@@ -37,6 +38,7 @@ def invalidate(db, root, sequence):
                 "memory/characters/",
                 "memory/organizations/",
                 "memory/locations/",
+                "memory/items/",
             )
         ):
             revision(db, key, read(root, key))
@@ -44,6 +46,10 @@ def invalidate(db, root, sequence):
     db.execute(
         update(MemoryRevision).where(MemoryRevision.through_sequence >= sequence).values(stale=True)
     )
+    invalidate_checkpoints(db, sequence)
+
+
+def invalidate_checkpoints(db, sequence):
     db.execute(
         update(Checkpoint)
         .where(Checkpoint.status == "valid", Checkpoint.covered_through_sequence >= sequence)
@@ -91,16 +97,24 @@ def append(db, root, turn, kind, value, setting_files=()):
             sources = [dict(item) for item in prior.get("snapshot_sources", prior.get("selected", []))]
             settings = sorted((item for item in sources if item["category"] == "相关设定与状态"),
                               key=lambda item: item["source"])
-            if not settings or not all("static_text" in item for item in settings):
+            if not settings or not all(
+                "static_text" in item or item["source"] == INVENTORY_SOURCE for item in settings
+            ):
                 settings = legacy_settings(db, root, snapshot, sources, origin.created_at)
                 if settings:
                     sources = [s for s in sources if s["category"] != "相关设定与状态"] + settings
+            inventory_text = None
+            static_parts = []
             if settings:
                 ids = [item["character_id"] for item in settings if "character_id" in item]
                 blocks = sections(db, ids, turn.sequence - 1)
                 parts = []
                 for item in settings:
-                    part = item["static_text"] + blocks.get(item.get("character_id"), "")
+                    if item["source"] == INVENTORY_SOURCE:
+                        inventory_text = part = inventory_section(db, turn.sequence - 1)
+                    else:
+                        part = item["static_text"] + blocks.get(item.get("character_id"), "")
+                        static_parts.append(part)
                     item["estimated_tokens"] = providers.estimate_tokens(part)
                     parts.append(part)
                 snapshot["相关设定与状态"] = "\n\n".join(parts)
@@ -121,6 +135,14 @@ def append(db, root, turn, kind, value, setting_files=()):
                 ),
             ]
             for category, text in snapshot.items():
+                if category == "相关设定与状态" and inventory_text is not None:
+                    if static_parts:
+                        units.append(Unit(category, f"原始快照 · {category}", "\n\n".join(static_parts),
+                                          1, "沿用原始上下文"))
+                    units.append(Unit(category, INVENTORY_SOURCE, inventory_text, 1,
+                                      "刷新原始快照中的主角物品清单",
+                                      metadata={"source_type": "dynamic_inventory"}))
+                    continue
                 units.append(Unit(category, f"原始快照 · {category}", text, 1, "沿用原始上下文"))
             for unit in units:
                 unit.selected = True

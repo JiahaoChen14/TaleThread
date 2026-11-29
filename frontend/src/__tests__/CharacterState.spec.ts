@@ -4,14 +4,22 @@ import { expect, it, vi } from 'vitest'
 import CharacterState from '../views/CharacterState.vue'
 
 it('刷新后可按 Windows 子目录路径查找并选择新增人物', async () => {
-  const profiles = [{id:'one', name:'甲', path:'memory/characters/main/甲.md', archived:false}]
+  const profiles = [
+    {id:'other', name:'丙', path:'memory/characters/2.god/丙.md', archived:false},
+    {id:'one', name:'甲', path:'memory/characters/1.main/甲.md', archived:false},
+  ]
   vi.stubGlobal('fetch', vi.fn(async (url:string) => ({
     ok:true, json:async () => url.includes('/history') ? {values:{},history:[]} :
       {definitions:[], profiles:[...profiles], sequence:0},
   })))
-  const wrapper = mount(CharacterState, {global:{plugins:[createPinia()]}})
+  const wrapper = mount(CharacterState, {
+    props: { loaded: ['other'] },
+    global: { plugins: [createPinia()] },
+  })
   try {
     await flushPromises()
+    expect(wrapper.get('[aria-label="人物目录"] .el-tree-node__content').text()).toBe('1.main')
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/one/history'), expect.anything())
     profiles.push({id:'two', name:'乙', path:'memory/characters/god/古城/乙.md', archived:false})
     await wrapper.findAll('button').find(b=>b.text()==='刷新人物列表')!.trigger('click')
     await flushPromises()

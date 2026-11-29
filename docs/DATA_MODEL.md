@@ -10,6 +10,22 @@
 |character_attribute_changes|按正文版本、人物、属性和操作顺序唯一，外键校验版本所属轮次。保存原始 SET、DELTA 或 MULTIPLY 参数|
 
 修改初始值或选择其他正文版本后，下次查询即时回放，无需更新后续操作。失效版本和归档轮次保留操作参数。动态上下文来源保存在已有的 Generation.context_report JSON 中。
+
+## 角色物品
+
+旧作品首次打开数据库时，由现有初始化事务增量创建以下表。每部作品的 `database/novel.db` 保存一份主角清单，现有离线备份会复制整个数据库。
+
+|表|字段与约束|
+|---|---|
+|item_definitions|稳定的 `id`、作品内唯一的 `name`、`folder_path`、`sort_order`、`enabled`|
+|inventory_initial_items|以 `item_id` 为主键，`quantity` 为 JSON 数字，`description` 为文本。缺省状态为数量 0 和空描述|
+|inventory_item_changes|以 `generation_id`、`item_id`、`operation_order` 为联合主键，`turn_id` 必须与版本匹配。`operation` 支持 `SET_QUANTITY`、`DELTA_QUANTITY`、`SET_DESCRIPTION`，`value` 为 JSON 数字或文本|
+
+数量与描述独立回放。停用保留状态和历史，并将物品排除在写作上下文之外。已有初始状态或任意版本操作的物品定义不能删除。归档及未选版本记录仍可查询，其前后值以当前有效时间线的轮前状态为起点独立计算。数量 API 使用有限 JSON 数字，浏览器 JavaScript 数字的整数精度范围为安全整数。
+
+`folder_path` 使用 `/` 分隔目录层级，空字符串表示未归类。旧库自动添加该列，以空字符串初始化原有记录。目录从物品路径及其上级路径推导，移动目录归属只更新定义中的路径字段。
+
+选入的清单段保存于 `Generation.context_snapshot`，其 `Generation.context_report` 来源记录使用 `source: virtual:inventory` 和 `source_type: dynamic_inventory`。重写创建新快照，以该轮轮前状态重建该段。
 项目 ID 是路径安全的标识，每个项目拥有自己的 database/novel.db。项目名通过项目清单保存。
 |实体|关键字段|约束|
 |---|---|---|

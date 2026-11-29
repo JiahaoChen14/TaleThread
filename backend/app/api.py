@@ -103,6 +103,17 @@ def turn_detail(turn_id: str, root: ProjectPath) -> Detail:
         return detail(db, require(db, Turn, turn_id))
 
 
+@router.post("/turns/{turn_id}/archive")
+def archive_pending_turn(turn_id: str, root: ProjectPath) -> TurnInfo:
+    with transaction(root) as db:
+        turn = require(db, Turn, turn_id)
+        if turn.status == "pending":
+            turn.status = "archived"
+        elif turn.status != "archived":
+            raise HTTPException(409, "只能单独归档待生成轮次")
+        return TurnInfo.model_validate(turn)
+
+
 @router.get("/manuscript")
 def manuscript(root: ProjectPath) -> Manuscript:
     latest = (

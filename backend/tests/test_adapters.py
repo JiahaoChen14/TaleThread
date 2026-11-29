@@ -13,6 +13,9 @@ def test_official_sdks_against_local_http_stub():
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path.endswith("/models"):
+                self.send_error(404)
+                return
             model = {
                 "name": "models/unit",
                 "temperature": 1,
@@ -20,12 +23,7 @@ def test_official_sdks_against_local_http_stub():
                 "topP": 1,
                 "topK": 40,
             }
-            body = (
-                {"data": [{"id": "unit", "object": "model", "created": 0, "owned_by": "local"}]}
-                if self.path.endswith("/models")
-                else model
-            )
-            data = json.dumps(body).encode()
+            data = json.dumps(model).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
