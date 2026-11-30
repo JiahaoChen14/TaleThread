@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 from pydantic import BaseModel
 from sqlalchemy import select
-from . import history
+from . import history, manuscript
 from .api import ProjectPath, Record, TurnInfo
 from .config import config
 from .storage import Checkpoint, require, transaction
@@ -11,6 +11,10 @@ router = APIRouter(prefix="/api")
 
 class Rollback(BaseModel):
     turn_id: str
+
+
+class RollbackResult(TurnInfo):
+    warning: str = ""
 
 
 class SummaryInput(BaseModel):
@@ -53,10 +57,12 @@ class Progress(BaseModel):
     next_batch: SummaryInput | None
 
 
-@router.post("/history/rollback")
-def rollback(item: Rollback, root: ProjectPath) -> TurnInfo:
+@router.post("/history/rollback", response_model_exclude_defaults=True)
+def rollback(item: Rollback, root: ProjectPath) -> RollbackResult:
     with transaction(root) as db:
-        return history.rollback(db, root, item.turn_id)
+        result = RollbackResult.model_validate(history.rollback(db, root, item.turn_id))
+    result.warning = manuscript.sync_after_change(root)
+    return result
 
 
 @router.get("/summaries/status")

@@ -1,11 +1,11 @@
 import json
 from dataclasses import asdict
 from fastapi import HTTPException
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from . import providers
 from .config import config
 from .context import Unit, build_context, check_required, render, report
-from .files import files, prompt, read, revision
+from .files import SETTING_PREFIXES, files, prompt, read, revision
 from .inventory_state import SOURCE as INVENTORY_SOURCE, section as inventory_section
 from .storage import Checkpoint, MemoryRevision, Turn, Generation
 
@@ -28,7 +28,7 @@ def versions(db, turn_id):
     )
 
 
-def invalidate(db, root, sequence):
+def invalidate(db, root, sequence, *, preserve_settings=False):
     # Capture external editor changes against the head that authored them.
     for key in files(root):
         if key.startswith(
@@ -43,9 +43,12 @@ def invalidate(db, root, sequence):
         ):
             revision(db, key, read(root, key))
     db.flush()
-    db.execute(
-        update(MemoryRevision).where(MemoryRevision.through_sequence >= sequence).values(stale=True)
-    )
+    affected = update(MemoryRevision).where(MemoryRevision.through_sequence >= sequence)
+    if preserve_settings:
+        affected = affected.where(
+            ~or_(*(MemoryRevision.path.startswith(prefix) for prefix in SETTING_PREFIXES))
+        )
+    db.execute(affected.values(stale=True))
     invalidate_checkpoints(db, sequence)
 
 
@@ -57,18 +60,18 @@ def invalidate_checkpoints(db, sequence):
     )
 
 
-def select_version(db, root, turn, version):
+def select_version(db, root, turn, version, *, preserve_settings=False):
     available(turn)
     if version.turn_id != turn.id:
         raise HTTPException(422, "版本属于其他轮次")
     if turn.selected_generation_id != version.id:
         if turn.selected_generation_id:
-            invalidate(db, root, turn.sequence)
+            invalidate(db, root, turn.sequence, preserve_settings=preserve_settings)
         turn.selected_generation_id = version.id
         turn.outline = version.outline
 
 
-def append(db, root, turn, kind, value, setting_files=()):
+def append(db, root, turn, kind, value, setting_files=(), prompt_files=None):
     available(turn)
     cfg = config()
     parent = (
@@ -82,7 +85,9 @@ def append(db, root, turn, kind, value, setting_files=()):
     model = cfg.generation_model
     if kind == "generate":
         outline = value or outline
-        snapshot, context_report = build_context(db, root, turn.sequence, outline, cfg, setting_files)
+        snapshot, context_report = build_context(
+            db, root, turn.sequence, outline, cfg, setting_files, prompt_files
+        )
         task = render(snapshot)
     else:
         if parent is None:
@@ -192,6 +197,8 @@ def append(db, root, turn, kind, value, setting_files=()):
     )
     db.add(version)
     db.flush()
-    select_version(db, root, turn, version)
+    # Settings confirmed during the working turn remain available for the next turn.
+    preserve_settings = parent is not None and turn.sequence == next_sequence(db) - 1
+    select_version(db, root, turn, version, preserve_settings=preserve_settings)
     turn.status = "active"
     return version

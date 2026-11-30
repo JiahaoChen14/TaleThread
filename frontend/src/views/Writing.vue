@@ -30,13 +30,36 @@ const remembered = computed(() =>
 )
 const next = ref(1)
 const manuscriptOpen = ref(false)
-type Setting = { path: string; folder: boolean }
+type Setting = { path: string; reason: string }
 const inventorySource = 'virtual:inventory'
 const settings = ref<Setting[]>([])
+const settingSequence = ref(1)
 const pickerOpen = ref(false)
 const checkedFiles = ref<string[]>([])
 const attached = ref<string[]>([])
-type SettingNode = { path: string; label: string; selectable?: boolean; children: SettingNode[] }
+type GenerationPrompt = { path: string; selected: boolean }
+const promptDialog = ref(false)
+const availablePrompts = ref<GenerationPrompt[]>([])
+const checkedPrompts = ref<string[]>([])
+const promptFiles = ref<string[] | null>(null)
+
+async function openPrompts() {
+  await action('读取提示词文件', async () => {
+    availablePrompts.value = await s.api<GenerationPrompt[]>('/generation-prompts')
+    checkedPrompts.value = availablePrompts.value
+      .filter(({ path, selected }) => promptFiles.value?.includes(path) ?? selected)
+      .map(({ path }) => path)
+    promptDialog.value = true
+  })
+}
+
+function applyPrompts() {
+  promptFiles.value = availablePrompts.value.map(({ path }) => path)
+    .filter(path => checkedPrompts.value.includes(path))
+  promptDialog.value = false
+}
+
+type SettingNode = { path: string; label: string; selectable?: boolean; reason?: string; children: SettingNode[] }
 const directoryTree = computed(() => {
   const root: SettingNode = { path: '', label: '', children: [] }
   const nodes = new Map<string, SettingNode>()
@@ -56,6 +79,7 @@ const directoryTree = computed(() => {
       parent = node
     }
     parent.selectable = true
+    parent.reason = file.reason
   }
   root.children.push({ path: 'dynamic-state', label: '动态状态', children: [
     { path: inventorySource, label: '主角物品清单', selectable: true, children: [] },
@@ -64,8 +88,12 @@ const directoryTree = computed(() => {
 })
 async function openPicker() {
   await action('读取设定文件', async () => {
-    settings.value = (await s.api<Setting[]>('/memory/tree')).filter(item => !item.folder && /^(worldbook|memory\/(world|characters|organizations|locations|items))\//.test(item.path))
-    checkedFiles.value = [...attached.value]
+    const query = turn.value ? '?turn_id=' + encodeURIComponent(turn.value.id) : ''
+    const result = await s.api<{ sequence: number; files: Setting[] }>('/setting-files' + query)
+    settingSequence.value = result.sequence
+    settings.value = result.files
+    const available = new Set(result.files.filter(file => !file.reason).map(file => file.path))
+    checkedFiles.value = attached.value.filter(path => path === inventorySource || available.has(path))
     pickerOpen.value = true
   })
 }
@@ -113,6 +141,8 @@ onMounted(async () => {
 function fresh() {
   if (!s.permitDiscard()) return
   pickerOpen.value = false
+  promptDialog.value = false
+  promptFiles.value = null
   attached.value = []
   attributeDirty.value = false
   inventoryDirty.value = false
@@ -135,6 +165,7 @@ async function generate() {
       await s.api<Detail>('/turns/' + turn.value.id + '/generate', 'POST', {
         outline: outline.value,
         ...(attached.value.length ? { setting_files: attached.value } : {}),
+        ...(promptFiles.value !== null ? { prompt_files: promptFiles.value } : {}),
         expected_generation_id: selected.value?.id || '',
       }),
     )
@@ -291,15 +322,33 @@ function switchVersion(id: string) {
           placeholder="写下人物、地点，以及你想发生的事件…"
         />
         <div class="field-foot">{{ count(outline) }} 字</div>
+        <el-button class="wide prompt-button" :disabled="!unlocked" :aria-expanded="promptDialog" @click="openPrompts">
+          选择提示词文件{{ promptFiles === null ? '' : `（${promptFiles.length}）` }}
+        </el-button>
+        <el-dialog v-model="promptDialog" title="选择提示词文件" width="min(32rem, 94vw)" destroy-on-close>
+          <div class="prompt-list">
+            <label v-for="{ path } in availablePrompts" :key="path" :title="path">
+              <input v-model="checkedPrompts" type="checkbox" :value="path" />
+              <span>{{ path.slice(path.lastIndexOf('/') + 1) }}</span>
+            </label>
+            <p v-if="!availablePrompts.length" class="muted">暂无提示词文件</p>
+          </div>
+          <template #footer>
+            <el-button @click="promptDialog = false">取消</el-button>
+            <el-button type="primary" @click="applyPrompts">应用到本轮</el-button>
+          </template>
+        </el-dialog>
         <el-button class="wide" :disabled="!unlocked" :aria-expanded="pickerOpen" @click="openPicker">
           选择设定文件{{ attached.length ? '（' + attached.length + '）' : '' }}
         </el-button>
         <el-dialog v-model="pickerOpen" title="选择设定文件" width="min(36rem, 94vw)" destroy-on-close>
+          <p class="hint">第 {{ settingSequence }} 轮</p>
           <el-tree :data="directoryTree" node-key="path" class="setting-tree" empty-text="当前作品还没有设定文件">
             <template #default="{ data }">
               <label v-if="data.selectable" @click.stop>
-                <input type="checkbox" v-model="checkedFiles" :value="data.path" />
+                <input type="checkbox" v-model="checkedFiles" :value="data.path" :disabled="!!data.reason" />
                 {{ data.label }}
+                <small v-if="data.reason" class="hint">（{{ data.reason }}）</small>
               </label>
               <span v-else>{{ data.label }}</span>
             </template>
@@ -358,4 +407,10 @@ function switchVersion(id: string) {
 .setting-tree { max-height: 55vh; overflow: auto; }
 .setting-tree label { display: inline-flex; align-items: center; gap: .4rem; cursor: pointer; }
 .setting-tree input { width: auto; }
+.tools .el-button.wide { margin-left: 0; }
+.prompt-button { margin-bottom: .5rem; }
+.prompt-list { max-height: 52vh; overflow-y: auto; }
+.prompt-list label { display: flex; align-items: baseline; gap: .5rem; padding: .35rem 0; cursor: pointer; }
+.prompt-list input { width: auto; flex: none; }
+.prompt-list span { overflow-wrap: anywhere; }
 </style>

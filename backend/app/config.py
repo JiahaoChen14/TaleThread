@@ -37,6 +37,7 @@ class Options(BaseModel):
     embedding_provider: Literal["sentence_transformer", "ollama"] = "sentence_transformer"
     ollama_base_url: HttpUrl = HttpUrl("http://127.0.0.1:11434")
     recent_turns: int = Field(default=3, ge=0, le=100)
+    restrict_manual_settings_by_turn: bool = True
     generation_max_output_tokens: int = Field(default=4096, ge=1, le=65536)
     generation_temperature: float | None = Field(default=None, ge=0, le=2)
     generation_top_p: float | None = Field(default=None, ge=0, le=1)

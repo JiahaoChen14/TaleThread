@@ -117,7 +117,7 @@ def parse(key, content):
     return meta, body
 
 
-def revision(db, key, content, reaffirm=False):
+def revision(db, key, content, reaffirm=False, *, record=True):
     if not key.startswith(
         (
             "memory/events/",
@@ -134,6 +134,8 @@ def revision(db, key, content, reaffirm=False):
     if row and row.content_hash == hashed and not reaffirm:
         return row
     sequence = db.scalar(select(func.max(Turn.sequence)).where(Turn.status == "active")) or 0
+    if not record:
+        return MemoryRevision(path=key, content_hash=hashed, through_sequence=sequence, stale=False)
     if not row:
         row = MemoryRevision(path=key)
         db.add(row)
@@ -141,7 +143,8 @@ def revision(db, key, content, reaffirm=False):
     return row
 
 
-def documents(db, root, valid_checkpoints, before=None, prefixes=None, full_text=False):
+def documents(db, root, valid_checkpoints, before=None, prefixes=None, full_text=False,
+              *, unavailable=None, record_revisions=True, ignore_revision_cutoff=()):
     for key in files(root):
         if (prefixes and not key.startswith(prefixes)) or key.startswith(
             ("prompts/", "memory/drafts/")
@@ -149,12 +152,21 @@ def documents(db, root, valid_checkpoints, before=None, prefixes=None, full_text
             continue
         content = read(root, key)
         meta, body = parse(key, content)
-        if meta.get("source_checkpoint") and meta["source_checkpoint"] not in valid_checkpoints:
+        reason = ""
+        if meta.get("source_checkpoint"):
+            if meta["source_checkpoint"] not in valid_checkpoints:
+                reason = "来源检查点已失效或尚未覆盖到本轮之前"
+        else:
+            row = revision(db, key, content, record=record_revisions)
+            if row and row.stale:
+                reason = "属于旧时间线，请在记忆页核对并保存"
+            elif (row and before is not None and row.through_sequence >= before
+                  and key not in ignore_revision_cutoff):
+                reason = f"从第 {row.through_sequence + 1} 轮起可用"
+        if reason:
+            if unavailable is not None:
+                unavailable[key] = reason
             continue
-        if not meta.get("source_checkpoint"):
-            row = revision(db, key, content)
-            if row and (row.stale or (before is not None and row.through_sequence >= before)):
-                continue
         yield key, meta, content if full_text else body, hashlib.sha256(
             content.encode("utf-8")
         ).hexdigest()

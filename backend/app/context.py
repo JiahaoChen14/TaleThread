@@ -4,9 +4,16 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from . import providers, rag
-from .files import SETTING_PREFIXES, documents, prompt, setting_terms
+from .files import SETTING_PREFIXES, documents, read, setting_terms
 from .inventory_state import SOURCE as INVENTORY_SOURCE, section as inventory_section
 from .storage import Checkpoint, Generation, Turn
+
+
+DEFAULT_PROMPT_FILES = {
+    "prompts/generate.md": "生成任务",
+    "prompts/system.md": "系统写作规则",
+    "prompts/style.md": "写作风格",
+}
 
 
 @dataclass
@@ -80,33 +87,37 @@ def check_required(cfg, task, units, label):
     return count, method
 
 
-def build_context(db, root, sequence, outline, cfg, setting_files=()):
+def checkpoints_before(db, sequence):
+    return set(db.scalars(select(Checkpoint.id).where(
+        Checkpoint.status == "valid", Checkpoint.covered_through_sequence < sequence
+    )))
+
+
+def setting_documents(db, root, valid, sequence, unavailable, *, record_revisions=True,
+                      ignore_revision_cutoff=()):
+    return documents(
+        db, root, valid, sequence, prefixes=SETTING_PREFIXES, full_text=True,
+        unavailable=unavailable, record_revisions=record_revisions,
+        ignore_revision_cutoff=ignore_revision_cutoff,
+    )
+
+
+def build_context(db, root, sequence, outline, cfg, setting_files=(), prompt_files=None):
     pending_files = set(setting_files)
     include_inventory = INVENTORY_SOURCE in pending_files
     pending_files.discard(INVENTORY_SOURCE)
-    required = [
-        Unit(label, f"prompts/{name}.md", prompt(root, name), 0, "项目提示词")
-        for label, name in (
-            ("生成任务", "generate"),
-            ("系统写作规则", "system"),
-            ("写作风格", "style"),
-        )
-    ]
+    required = []
+    for path in DEFAULT_PROMPT_FILES if prompt_files is None else dict.fromkeys(prompt_files):
+        if not path.startswith("prompts/"):
+            raise HTTPException(422, "请选择 prompts 目录中的文件")
+        label = DEFAULT_PROMPT_FILES.get(path, f"提示词 · {path.removeprefix('prompts/')}")
+        required.append(Unit(label, path, read(root, path), 0, "项目提示词"))
     required.append(Unit("当前粗纲", "本轮粗纲", outline, 0, "本轮粗纲"))
-    valid = set(
-        db.scalars(
-            select(Checkpoint.id).where(
-                Checkpoint.status == "valid", Checkpoint.covered_through_sequence < sequence
-            )
-        )
-    )
-    for key, meta, body, _ in documents(
-        db,
-        root,
-        valid,
-        sequence,
-        prefixes=SETTING_PREFIXES,
-        full_text=True,
+    valid = checkpoints_before(db, sequence)
+    unavailable = {}
+    manual_exceptions = pending_files.copy() if not cfg.restrict_manual_settings_by_turn else ()
+    for key, meta, body, _ in setting_documents(
+        db, root, valid, sequence, unavailable, ignore_revision_cutoff=manual_exceptions
     ):
         world = key.startswith("memory/world/")
         chosen = key in pending_files
@@ -123,7 +134,11 @@ def build_context(db, root, sequence, outline, cfg, setting_files=()):
                 )
             )
     if pending_files:
-        raise HTTPException(422, "所选设定文件在本轮不可用：" + "、".join(sorted(pending_files)))
+        details = "、".join(
+            f"{key}（{unavailable.get(key, '文件不存在或不属于设定目录')}）"
+            for key in sorted(pending_files)
+        )
+        raise HTTPException(422, f"第 {sequence} 轮无法引用所选设定：{details}")
     from .character_state import PREFIX, sections, sync
     from .storage import CharacterProfile
     characters = [u for u in required if u.source.startswith(PREFIX)]

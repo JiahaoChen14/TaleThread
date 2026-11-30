@@ -267,6 +267,11 @@ async function probe(provider: string) {
           >最近剧情轮数<el-input-number v-model="form.recent_turns" :min="0" :max="100"
         /></label>
         <h2>上下文与存储</h2>
+        <label class="switch-line">
+          限制手动设定引用轮次
+          <el-switch v-model="form.restrict_manual_settings_by_turn" />
+        </label>
+        <p class="hint">关闭后，手动勾选的设定可用于重新生成较早的轮次。旧时间线中已失效的文件仍需在记忆页核对并保存。</p>
         <label
           >输入 Token 预算<el-input-number
             v-model="form.token_budget"

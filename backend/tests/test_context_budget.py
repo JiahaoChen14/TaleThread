@@ -17,6 +17,70 @@ def configure(monkeypatch, budget):
     return cfg
 
 
+def test_setting_picker_matches_generation_timeline(client):
+    turn = create(client)
+    pending = client.post("/api/turns", json={"outline": "下一轮"}).raise_for_status().json()
+    path = "memory/items/能力卡/万象归一.md"
+    save(client, path, "# 万象归一").raise_for_status()
+
+    older = client.get("/api/setting-files", params={"turn_id": turn["id"]}).raise_for_status().json()
+    assert older["sequence"] == 1
+    assert {"path": path, "reason": "从第 2 轮起可用"} in older["files"]
+    refused = client.post(f"/api/turns/{turn['id']}/generate", json={"setting_files": [path]})
+    assert refused.status_code == 422 and "从第 2 轮起可用" in refused.json()["detail"]
+
+    upcoming = client.get("/api/setting-files", params={"turn_id": pending["id"]}).raise_for_status().json()
+    assert upcoming["sequence"] == 2
+    assert {"path": path, "reason": ""} in upcoming["files"]
+    result = client.post(f"/api/turns/{pending['id']}/generate", json={"setting_files": [path]})
+    assert path in result.raise_for_status().json()["versions"][0]["context_snapshot"]
+
+    automatic = "memory/items/能力卡/自动引用.md"
+    save(client, automatic, "---\nkeywords: [夏柔]\n---\n自动匹配").raise_for_status()
+    cfg = config().model_dump(mode="json")
+    assert cfg["restrict_manual_settings_by_turn"] is True
+    cfg["restrict_manual_settings_by_turn"] = False
+    assert client.put("/api/settings", json=cfg).raise_for_status().json()["restrict_manual_settings_by_turn"] is False
+    assert client.get("/api/settings").json()["restrict_manual_settings_by_turn"] is False
+
+    older = client.get("/api/setting-files", params={"turn_id": turn["id"]}).raise_for_status().json()
+    assert {"path": path, "reason": ""} in older["files"]
+    result = client.post(f"/api/turns/{turn['id']}/generate", json={"setting_files": [path]})
+    snapshot = result.raise_for_status().json()["versions"][-1]["context_snapshot"]
+    assert path in snapshot
+    assert automatic not in snapshot
+
+    stale = client.get("/api/setting-files", params={"turn_id": turn["id"]}).raise_for_status().json()
+    assert any(item["path"] == path and "旧时间线" in item["reason"] for item in stale["files"])
+
+
+def test_saving_latest_turn_preserves_settings_for_the_next_turn(client):
+    turn = create(client)
+    turn_url = f"/api/turns/{turn['id']}"
+    path = "memory/items/能力卡/万象归一.md"
+    event = "memory/events/本轮记录.md"
+    save(client, path, "# 万象归一").raise_for_status()
+    save(client, event, "记录本轮发生的事件").raise_for_status()
+    checkpoint = client.post("/api/summaries/generate").raise_for_status().json()
+
+    client.post(f"{turn_url}/edit", json={"output_text": "本轮修订后的正文"}).raise_for_status()
+
+    assert client.get(f"/api/summaries/{checkpoint['id']}").json()["status"] == "stale"
+    assert "旧时间线" in client.get(f"/api/memory/files/{event}").json()["notice"]
+    assert client.get(f"/api/memory/files/{path}").json()["notice"] == ""
+    current = client.get("/api/setting-files", params={"turn_id": turn["id"]}).json()
+    assert {"path": path, "reason": "从第 2 轮起可用"} in current["files"]
+    upcoming = client.get("/api/setting-files").raise_for_status().json()
+    assert upcoming["sequence"] == 2
+    assert {"path": path, "reason": ""} in upcoming["files"]
+    pending = client.post("/api/turns", json={"outline": "下一轮"}).raise_for_status().json()
+    result = client.post(f"/api/turns/{pending['id']}/generate", json={"setting_files": [path]})
+    assert path in result.raise_for_status().json()["versions"][0]["context_snapshot"]
+
+    client.post(f"{turn_url}/edit", json={"output_text": "事后改写第一轮"}).raise_for_status()
+    assert "旧时间线" in client.get(f"/api/memory/files/{path}").json()["notice"]
+
+
 @pytest.mark.parametrize(("text", "expected"), [
     ("", 0), ("灯火阑珊。", 5), ("Write the scene.", 6),
     ("第12345章：Gemini 2!", 9), ("😀", 2),

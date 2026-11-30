@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ElButton, ElIcon, ElSelect, ElOption, ElMessageBox } from 'element-plus'
+import { ElButton, ElIcon, ElSelect, ElOption, ElMessage, ElMessageBox } from 'element-plus'
 import { Clock } from '@element-plus/icons-vue'
 import { fmtDate, kindName, num, stateName, useStudio, type Detail, type Turn } from '../lib'
 const s = useStudio(),
@@ -42,7 +42,10 @@ async function rollback() {
     return
   }
   await s.run('回滚时间线', async () => {
-    await s.api('/history/rollback', 'POST', { turn_id: current.value!.id })
+    const result = await s.api<Turn & { warning?: string }>('/history/rollback', 'POST', {
+      turn_id: current.value!.id,
+    })
+    if (result.warning) ElMessage.warning(result.warning)
     await load(current.value!.id)
   })
 }

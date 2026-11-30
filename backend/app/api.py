@@ -1,9 +1,14 @@
 from pathlib import Path
 from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import select
-from . import writing
+from . import manuscript as novel_text, writing
+from .config import config
+from .context import checkpoints_before, setting_documents
+from .context import DEFAULT_PROMPT_FILES
+from .files import files
 from .storage import Generation, Turn, require, transaction, workspace
 
 router = APIRouter(prefix="/api")
@@ -62,6 +67,12 @@ class BasedOn(BaseModel):
 class Generate(BasedOn):
     setting_files: list[str] = Field(default_factory=list)
     outline: Outline | None = None
+    prompt_files: list[str] | None = None
+
+
+class GenerationPrompt(BaseModel):
+    path: str
+    selected: bool
 
 
 class Rewrite(BasedOn):
@@ -103,6 +114,29 @@ def turn_detail(turn_id: str, root: ProjectPath) -> Detail:
         return detail(db, require(db, Turn, turn_id))
 
 
+@router.get("/setting-files")
+def setting_files(root: ProjectPath, turn_id: str | None = None) -> dict:
+    with transaction(root) as db:
+        turn = require(db, Turn, turn_id) if turn_id is not None else None
+        sequence = turn.sequence if turn and turn.status != "pending" else writing.next_sequence(db)
+        valid = checkpoints_before(db, sequence)
+        unavailable: dict[str, str] = {}
+        revision_cutoff = sequence if config().restrict_manual_settings_by_turn else None
+        available = [
+            {"path": key, "reason": ""}
+            for key, *_ in setting_documents(
+                db, root, valid, revision_cutoff, unavailable, record_revisions=False,
+            )
+        ]
+        return {
+            "sequence": sequence,
+            "files": sorted(
+                available + [{"path": key, "reason": reason} for key, reason in unavailable.items()],
+                key=lambda item: item["path"],
+            ),
+        }
+
+
 @router.post("/turns/{turn_id}/archive")
 def archive_pending_turn(turn_id: str, root: ProjectPath) -> TurnInfo:
     with transaction(root) as db:
@@ -116,25 +150,26 @@ def archive_pending_turn(turn_id: str, root: ProjectPath) -> TurnInfo:
 
 @router.get("/manuscript")
 def manuscript(root: ProjectPath) -> Manuscript:
-    latest = (
-        select(Generation.id)
-        .where(Generation.turn_id == Turn.id)
-        .order_by(Generation.version.desc())
-        .limit(1)
-        .correlate(Turn)
-        .scalar_subquery()
-    )
-    with transaction(root) as db:
-        parts = list(
-            db.scalars(
-                select(Generation.output_text)
-                .select_from(Turn)
-                .join(Generation, Generation.id == latest)
-                .where(Turn.status == "active")
-                .order_by(Turn.sequence)
+    try:
+        with novel_text.current_file(root) as (path, turn_count):
+            return Manuscript(text=path.read_bytes().decode("utf-8"), turn_count=turn_count)
+    except OSError as exc:
+        raise HTTPException(503, "无法同步或读取正文 TXT，请检查项目目录后重试") from exc
+
+
+@router.get("/manuscript/download", response_class=Response)
+def download_manuscript(root: ProjectPath) -> Response:
+    try:
+        with novel_text.current_file(root) as (path, _):
+            return Response(
+                path.read_bytes(), media_type="text/plain",
+                headers={
+                    "Content-Disposition": f'attachment; filename="{root.name}-{path.name}"',
+                    "Cache-Control": "no-store",
+                },
             )
-        )
-    return Manuscript(text="\n\n".join(parts), turn_count=len(parts))
+    except OSError as exc:
+        raise HTTPException(503, "无法同步或读取正文 TXT，请检查项目目录后重试") from exc
 
 
 @router.get("/turns/{turn_id}/versions")
@@ -144,7 +179,17 @@ def version_list(turn_id: str, root: ProjectPath) -> list[VersionInfo]:
         return writing.versions(db, turn_id)
 
 
-def save(root, turn_id, kind, value, expected, draft_text=None, setting_files=()):
+@router.get("/generation-prompts")
+def generation_prompts(root: ProjectPath) -> list[GenerationPrompt]:
+    available = {path for path in files(root) if path.startswith("prompts/")}
+    paths = [path for path in DEFAULT_PROMPT_FILES if path in available]
+    paths.extend(sorted(available.difference(DEFAULT_PROMPT_FILES)))
+    return [
+        GenerationPrompt(path=path, selected=path in DEFAULT_PROMPT_FILES) for path in paths
+    ]
+
+
+def save(root, turn_id, kind, value, expected, draft_text=None, setting_files=(), prompt_files=None):
     from .history import auto_summary
 
     with transaction(root) as db:
@@ -156,18 +201,23 @@ def save(root, turn_id, kind, value, expected, draft_text=None, setting_files=()
             parent = require(db, Generation, turn.selected_generation_id) if turn.selected_generation_id else None
             if parent and draft_text != parent.output_text:
                 writing.append(db, root, turn, "edit", draft_text)
-        writing.append(db, root, turn, kind, value, setting_files)
+        writing.append(db, root, turn, kind, value, setting_files, prompt_files)
         result = detail(db, turn)
+    result.warning = novel_text.sync_after_change(root)
     if first:
         debug = {}
-        result.warning = auto_summary(root, debug)
+        summary_warning = auto_summary(root, debug)
+        result.warning = "\n".join(filter(None, (result.warning, summary_warning)))
         result.debug_detail = debug or None
     return result
 
 
 @router.post("/turns/{turn_id}/generate")
 def generate(turn_id: str, item: Generate, root: ProjectPath) -> Detail:
-    return save(root, turn_id, "generate", item.outline, item.expected_generation_id, setting_files=item.setting_files)
+    return save(
+        root, turn_id, "generate", item.outline, item.expected_generation_id,
+        setting_files=item.setting_files, prompt_files=item.prompt_files,
+    )
 
 
 @router.post("/turns/{turn_id}/rewrite")

@@ -101,6 +101,7 @@ export interface Settings {
   embedding_provider: string
   ollama_base_url: string
   recent_turns: number
+  restrict_manual_settings_by_turn: boolean
   generation_temperature: number | null
   generation_top_p: number | null
   generation_max_output_tokens: number
