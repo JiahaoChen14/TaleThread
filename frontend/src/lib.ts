@@ -90,6 +90,9 @@ export interface Progress {
   auto_summary: boolean
   pending_input: SummaryInput | null
   next_batch: SummaryInput | null
+  auto_running: boolean
+  auto_warning: string
+  auto_debug_detail?: Record<string, unknown> | null
 }
 export interface Settings {
   debug_detail?: Record<string, unknown>

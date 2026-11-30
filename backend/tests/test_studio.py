@@ -2,7 +2,7 @@ import json
 import httpx
 import pytest
 from fastapi import HTTPException
-from app import providers, rag
+from app import history, providers, rag
 from app.config import config
 from app.files import file_path, tree
 from app.storage import workspace
@@ -235,6 +235,9 @@ def test_automatic_summary_warning_contains_transient_debug(client, monkeypatch)
         )
 
     monkeypatch.setattr(providers, "summarize", fail)
+    assert not create(client)["warning"]
     turn = create(client)
-    assert turn["warning"] and turn["debug_detail"]["message"] == "rate limit"
+    history.auto_jobs[workspace()].result(timeout=5)
+    status = client.get("/api/summaries/status").json()
+    assert status["auto_warning"] and status["auto_debug_detail"]["message"] == "rate limit"
     assert client.get("/api/turns/" + turn["id"]).json()["debug_detail"] is None

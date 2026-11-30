@@ -9,7 +9,7 @@ from .config import config
 from .context import checkpoints_before, setting_documents
 from .context import DEFAULT_PROMPT_FILES
 from .files import files
-from .storage import Generation, Turn, require, transaction, workspace
+from .storage import Generation, Turn, locks, require, transaction, workspace
 
 router = APIRouter(prefix="/api")
 ProjectPath = Annotated[Path, Depends(workspace)]
@@ -192,23 +192,24 @@ def generation_prompts(root: ProjectPath) -> list[GenerationPrompt]:
 def save(root, turn_id, kind, value, expected, draft_text=None, setting_files=(), prompt_files=None):
     from .history import auto_summary
 
-    with transaction(root) as db:
-        turn = require(db, Turn, turn_id)
-        if expected is not None and expected != (turn.selected_generation_id or ""):
-            raise HTTPException(409, "当前有效版本已更改，请重新打开该轮次再提交")
-        first = turn.status == "pending"
-        if draft_text is not None:
-            parent = require(db, Generation, turn.selected_generation_id) if turn.selected_generation_id else None
-            if parent and draft_text != parent.output_text:
-                writing.append(db, root, turn, "edit", draft_text)
-        writing.append(db, root, turn, kind, value, setting_files, prompt_files)
-        result = detail(db, turn)
-    result.warning = novel_text.sync_after_change(root)
-    if first:
-        debug = {}
-        summary_warning = auto_summary(root, debug)
-        result.warning = "\n".join(filter(None, (result.warning, summary_warning)))
-        result.debug_detail = debug or None
+    summary_warning = ""
+    with locks[root]:
+        with transaction(root) as db:
+            turn = require(db, Turn, turn_id)
+            if expected is not None and expected != (turn.selected_generation_id or ""):
+                raise HTTPException(409, "当前有效版本已更改，请重新打开该轮次再提交")
+            starting_next_turn = kind == "generate" and turn.status == "pending"
+        if starting_next_turn:
+            summary_warning = auto_summary(root)
+        with transaction(root) as db:
+            turn = require(db, Turn, turn_id)
+            if draft_text is not None:
+                parent = require(db, Generation, turn.selected_generation_id) if turn.selected_generation_id else None
+                if parent and draft_text != parent.output_text:
+                    writing.append(db, root, turn, "edit", draft_text)
+            writing.append(db, root, turn, kind, value, setting_files, prompt_files)
+            result = detail(db, turn)
+    result.warning = "\n".join(filter(None, (novel_text.sync_after_change(root), summary_warning)))
     return result
 
 

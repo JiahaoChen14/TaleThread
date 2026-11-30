@@ -36,6 +36,16 @@ async function stats() {
   summaries.value = await s.api<Summary[]>('/summaries')
   progress.value = nextProgress
 }
+watch(
+  () => progress.value?.auto_running,
+  (running, _, onCleanup) => {
+    if (!running) return
+    const timer = window.setInterval(() => {
+      if (!s.busy) void stats().catch(() => {})
+    }, 2000)
+    onCleanup(() => window.clearInterval(timer))
+  },
+)
 async function runSummary(previous?: Summary) {
   await s.run(previous ? '正在重新总结剧情' : '正在总结剧情', async () => {
     const endpoint = previous ? '/summaries/' + previous.id + '/regenerate' : '/summaries/generate'
@@ -302,6 +312,16 @@ async function probe(provider: string) {
         <p class="hint">
           已总结至第 {{ progress?.covered_through_sequence || 0 }} 轮，当前有
           {{ progress?.pending || 0 }} 轮待总结。
+        </p>
+        <p v-if="progress?.auto_running" class="hint" role="status">正在生成自动总结草稿…</p>
+        <p v-else-if="progress?.auto_warning" class="hint summary-warning" role="status">
+          {{ progress.auto_warning }}
+          <el-button
+            v-if="progress.auto_debug_detail"
+            link
+            @click="debugDetail = progress.auto_debug_detail"
+            >查看错误详情</el-button
+          >
         </p>
         <template v-if="progress?.pending_input">
           <p class="hint">

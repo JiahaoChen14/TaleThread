@@ -1,5 +1,8 @@
+from threading import Event
+
 from fastapi import HTTPException
-from app import providers
+from app import history, providers
+from app.storage import workspace
 from test_writing import create
 
 
@@ -10,15 +13,44 @@ def options(c, **changes):
     c.put("/api/settings", json={**cfg, **changes}).raise_for_status()
 
 
-def test_tenth_and_manual(client):
+def test_tenth_and_manual(client, monkeypatch):
     for i in range(9):
         create(client, str(i))
-    assert client.get("/api/summaries").json() == []
     t = create(client)
+    assert client.get("/api/summaries").json() == []
+    client.post(
+        f"/api/turns/{t['id']}/edit", json={"output_text": "第十轮修改后的正文"}
+    ).raise_for_status()
+    next_turn = client.post("/api/turns", json={"outline": "下一轮"}).json()
+    assert client.get("/api/summaries").json() == []
+    started, release = Event(), Event()
+    summarize = providers.summarize
+    generate = providers.generate
+
+    def slow_summary(cfg, task):
+        started.set()
+        assert release.wait(5)
+        return summarize(cfg, task)
+
+    def generate_while_summary_runs(cfg, task):
+        assert started.wait(5)
+        return generate(cfg, task)
+
+    monkeypatch.setattr(providers, "summarize", slow_summary)
+    monkeypatch.setattr(providers, "generate", generate_while_summary_runs)
+    try:
+        client.post(f"/api/turns/{next_turn['id']}/generate", json={}).raise_for_status()
+        assert started.wait(5)
+        assert client.get("/api/summaries/status").json()["auto_running"]
+        assert client.get("/api/summaries").json() == []
+    finally:
+        release.set()
+    assert not history.auto_jobs[workspace()].result(timeout=5).warning
+    monkeypatch.setattr(providers, "summarize", summarize)
     cp = client.get("/api/summaries").json()[0]
     assert cp["start_sequence"] == 1 and cp["covered_through_sequence"] == 10
     assert cp["covered_through_turn_id"] == t["id"]
-    create(client)
+    assert "第十轮修改后的正文" in cp["summary_content"]
     assert client.post("/api/summaries/generate").json()["start_sequence"] == 11
     assert client.post("/api/summaries/generate").status_code == 409
 
@@ -36,13 +68,37 @@ def test_resume_and_failure(client, monkeypatch):
 
     monkeypatch.setattr(providers, "summarize", fail)
     options(client, auto_summary=True)
+    assert client.get("/api/summaries/status").json()["pending"] == 2
     t = create(client)
-    assert t["warning"] and t["status"] == "active"
+    assert t["status"] == "active"
+    assert history.auto_jobs[workspace()].result(timeout=5).warning
+    assert "失败" in client.get("/api/summaries/status").json()["auto_warning"]
     assert client.post("/api/summaries/generate").status_code == 502
     assert client.get("/api/summaries/status").json()["pending"] == 3
     monkeypatch.setattr(providers, "summarize", lambda cfg, task: providers.SummaryResult(task))
     result = client.post("/api/summaries/generate").json()
     assert result["start_sequence"] == 2 and result["covered_through_sequence"] == 4
+
+
+def test_auto_summary_discards_changed_source(client, monkeypatch):
+    options(client, summary_interval=1)
+    first = create(client)
+    release = Event()
+
+    def slow_summary(cfg, task):
+        assert release.wait(5)
+        return providers.SummaryResult(task)
+
+    monkeypatch.setattr(providers, "summarize", slow_summary)
+    try:
+        create(client)
+        client.post(
+            f"/api/turns/{first['id']}/edit", json={"output_text": "修改后的第一轮"}
+        ).raise_for_status()
+    finally:
+        release.set()
+    assert "正文版本已变更" in history.auto_jobs[workspace()].result(timeout=5).warning
+    assert client.get("/api/summaries").json() == []
 
 
 def test_rollback_branch_and_old_selection(client):

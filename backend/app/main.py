@@ -85,25 +85,8 @@ def settings() -> PublicConfig:
 
 
 @app.put("/api/settings")
-def settings_update(body: Config, project_id: str = "default") -> PublicConfig:
-    from .history import auto_summary
-
-    previous = config()
-    result = save_config(body)
-    if body.auto_summary and (
-        not previous.auto_summary or previous.summary_interval != body.summary_interval
-    ):
-        try:
-            root = workspace(project_id)
-        except HTTPException as exc:
-            if exc.status_code != 404:
-                raise
-        else:
-            debug = {}
-            result.warning = auto_summary(root, debug)
-            if debug:
-                return JSONResponse({**result.model_dump(mode="json"), "debug_detail": debug})
-    return result
+def settings_update(body: Config) -> PublicConfig:
+    return save_config(body)
 
 
 @app.post("/api/settings/test/{provider}")

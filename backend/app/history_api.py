@@ -55,6 +55,9 @@ class Progress(BaseModel):
     interval: int
     pending_input: SummaryInput | None
     next_batch: SummaryInput | None
+    auto_running: bool = False
+    auto_warning: str = ""
+    auto_debug_detail: dict | None = None
 
 
 @router.post("/history/rollback", response_model_exclude_defaults=True)
@@ -74,6 +77,9 @@ def status(root: ProjectPath) -> Progress:
         _, pending_input, next_batch = history.summary_input(
             root, rows, cfg.summary_input_budget, batch=True
         )
+        job = history.auto_jobs.get(root)
+        running = job is not None and not job.done()
+        result = job.result() if job is not None and not running else history.AutoSummaryResult()
         return Progress(
             covered_through_sequence=last,
             pending=len(rows),
@@ -81,6 +87,9 @@ def status(root: ProjectPath) -> Progress:
             interval=cfg.summary_interval,
             pending_input=pending_input,
             next_batch=next_batch,
+            auto_running=running,
+            auto_warning=result.warning,
+            auto_debug_detail=result.debug_detail,
         )
 
 
