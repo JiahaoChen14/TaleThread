@@ -17,8 +17,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-dev.ps1
 ```
 
 ## 配置与文件
-所有项目共用后端模型和总结设置，进度、正文和文件按项目隔离。设置页提交新 API Key 后仅显示配置状态，留空保留原值。要清除密钥可退出服务，在 backend/.env 清空该行。模型名称取自配置；Gemini 初始留空，填写账户可用的 ID。改动数据目录会切换项目根路径。要搬迁小说，先停服务，复制整个 projects 文件夹到新根目录，再修改 DATA_DIR。
-每个项目的 prompts 下有 system、style、generate、rewrite 和 summary 五个 Markdown 模板。可在「Prompt 管理」编辑。根目录 prompts 用于创建新项目。
+所有项目共用模型设置，进度、正文和文件按项目隔离。正文生成与重写、剧情总结、反馈分析分别配置接口协议、服务地址、密钥和模型 ID。新安装的文本模型和地址初始为空。设置页提交新 API Key 后仅显示配置状态，留空保留原值。要清除密钥，可退出服务，在 `backend/.env` 删除对应行的值。改动数据目录会切换项目根路径。要搬迁小说，先停服务，复制整个 `projects` 文件夹到新根目录，再修改 `DATA_DIR`。
+
+Chat Completions 填写服务提供的 API 根地址（常见路径为 `/v1`），客户端会附加 `/chat/completions`。正文生成和反馈分析的输出上限字段可按服务要求选择 `max_tokens` 或 `max_completion_tokens`。GenerateContent 填写服务根地址，由适配器构建请求路径。采样参数留空时使用模型默认值。
+项目的 `prompts` 保存正文、重写、总结和反馈学习模板。已有项目首次打开时补齐 `feedback_update.md`，可从「写作反馈」或「Prompt 管理」编辑。更改模板后需要重新预览。写作约束文档在写作反馈页编辑、审核和恢复。
 memory/characters、organizations、locations 以文件名或 YAML 的 name 精确匹配。例如创建 memory/characters/夏柔.yaml 并保存以下内容。
 ```yaml
 name: 夏柔
@@ -44,13 +46,13 @@ Pop-Location
 npm.cmd run test:unit --prefix frontend -- --run
 npm.cmd run build --prefix frontend
 ```
-默认测试使用临时项目与模型替身，SDK 适配测试使用回环 HTTP 服务。要验证实际 CPU 中文检索，先缓存默认模型，在同一 PowerShell 设置 $env:TALETHREAD_TEST_LOCAL_MODEL='1' 后再次运行后端测试。在线 Gemini 与 DeepSeek 请求由设置页中配置的账户提供。
+默认测试使用临时项目与模型替身，SDK 适配测试使用回环 HTTP 服务。要验证实际 CPU 中文检索，先缓存默认模型，在同一 PowerShell 设置 $env:TALETHREAD_TEST_LOCAL_MODEL='1' 后再次运行后端测试。真实模型连接可在设置页用对应配置测试。
 
 ## 升级已有作品与调试检索
 
 1. 升级前可按上节停服备份。启动后选择作品。已有设定和历史文件可保持原位置，本次升级无需修改 SQLite 表。
-2. 打开「模型与 API」。Gemini 和 DeepSeek 使用账户提供的模型 ID，可以先测试当前输入，再保存。留空的 Key 沿用已保存值。测试会调用一次简短的在线请求。
-3. 使用 Ollama 时先安装并启动本机 Ollama，在 PowerShell 执行 ollama pull qwen3-embedding:0.6b 下载模型。在设置中选 Ollama，填写对应模型名和本机服务地址，测试成功后保存。Sentence Transformers 用户可以继续使用原模型。
+2. 打开「模型与 API」核对各用途的模型。旧版正文生成连接按 GenerateContent 读取，旧版总结连接按 Chat Completions 读取。已配置反馈模型的旧版设置，以原先使用的总结地址和密钥初始化反馈连接。保存设置后，各用途独立保存。点击「测试连接」可在保存前验证表单，测试使用简短示例文本。
+3. 使用 Ollama 时先启动本机 Ollama 并下载所选向量模型，例如 `ollama pull qwen3-embedding:0.6b`。在设置中选 Ollama，填写对应模型名和本机服务地址，测试成功后保存。Sentence Transformers 用户可以继续使用原模型。
 4. 在「人物设定」等入口选择目录或文件，可以创建多级目录、编辑或归档文件。人物、组织、地点和世界书条目仅在当前粗纲包含条目的某个 aliases 或 keywords 值时读取全卡。要用正式名称触发读取，请把名称也填入 keywords。事件文件可用 Markdown 开头的 YAML 填写 characters、organizations、locations、event_type 名称列表。
 5. 「工作室设置 → RAG 参数」按作品保存。先用历史文件预览切块，再保存参数。「RAG Studio → Overview」重建索引。旧格式活动索引会提示重建。新集合验证成功后切换，构建失败时旧清单保留。
 6. 在 Query Playground 输入粗纲，查看候选数、排名、原文、距离和过滤原因。Chunk Browser 和 Metadata Explorer 支持分页、来源筛选和打开原文件。Cosine Distance 越小越接近。更改文件后重建可纳入新内容。

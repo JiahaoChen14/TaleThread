@@ -13,3 +13,8 @@ dist/
 *.db*
 *.log
 *.tsbuildinfo
+
+# 工程文档与本地维护笔记
+*.md
+!/README.md
+!/prompts/**/*.md

@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest'
 import ProviderErrorDetails from '../ProviderErrorDetails.vue'
 import RagStudio from '../views/RagStudio.vue'
 import Settings from '../views/Settings.vue'
-import { ElInputNumber } from 'element-plus'
+import { ElInput, ElInputNumber, ElSelect } from 'element-plus'
 import { request, type Summary } from '../lib'
 
 it('错误详情可展开，下一次请求清除详情', async () => {
@@ -80,7 +80,42 @@ it('Playground 展示实际排名、距离与失效原因', async () => {
   }
 })
 
-it('从工作室读取并保存 Gemini Max Output Tokens', async () => {
+it('用单独的反馈分析配置测试连接', async () => {
+  const fetch = vi.fn(async (url: string, _request: RequestInit) => ({
+    ok: true,
+    json: async () => url.startsWith('/api/settings/test/feedback?')
+      ? { model: 'feedback-unit', latency_ms: 9, capabilities: {} }
+      : url.startsWith('/api/settings?')
+        ? { generation_model: 'writing-unit', summary_model: 'summary-unit', feedback_protocol: 'chat_completions' }
+        : [],
+  }))
+  vi.stubGlobal('fetch', fetch)
+  const view = mount(Settings, { global: { plugins: [createPinia()] } })
+  try {
+    await flushPromises()
+    const feedback = view.findAll('section').find(section => section.get('h2').text() === '写作反馈分析')!
+    feedback.getComponent(ElSelect).vm.$emit('update:modelValue', 'generate_content')
+    const input = (label: string) => feedback.findAll('label')
+      .find(field => field.text().includes(label))!.getComponent(ElInput)
+    input('模型名称').vm.$emit('update:modelValue', 'feedback-unit')
+    input('Base URL').vm.$emit('update:modelValue', 'http://127.0.0.1:9000')
+    input('API Key').vm.$emit('update:modelValue', 'test-key')
+    await feedback.get('button').trigger('click')
+    await flushPromises()
+    const call = fetch.mock.calls.find(([url]) => url === '/api/settings/test/feedback?project_id=default')
+    expect(call?.[1].method).toBe('POST')
+    expect(JSON.parse(String(call?.[1].body))).toEqual({
+      feedback_protocol: 'generate_content', feedback_model: 'feedback-unit',
+      feedback_base_url: 'http://127.0.0.1:9000', feedback_api_key: 'test-key',
+    })
+    expect(feedback.text()).toContain('feedback-unit · 成功 · 9 ms')
+  } finally {
+    view.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('从工作室读取并保存正文模型的 Max Output Tokens', async () => {
   let cfg = { generation_max_output_tokens: 4096, token_budget: 9200 }
   const fetch = vi.fn(async (url: string, opts: RequestInit) => {
     if (url.startsWith('/api/settings?') && opts.method === 'PUT') cfg = JSON.parse(String(opts.body))

@@ -5,7 +5,7 @@ from sqlalchemy import func, select
 
 import yaml
 from fastapi import HTTPException
-from .storage import GROUPS, MemoryRevision, Turn, confined
+from .storage import GROUPS, REFLECTIONS, MemoryRevision, Turn, confined
 
 ALLOWED = {"worldbook", "prompts"} | {"memory/" + group for group in GROUPS}
 EXTENSIONS = {".md", ".yaml", ".yml"}
@@ -147,7 +147,7 @@ def documents(db, root, valid_checkpoints, before=None, prefixes=None, full_text
               *, unavailable=None, record_revisions=True, ignore_revision_cutoff=()):
     for key in files(root):
         if (prefixes and not key.startswith(prefixes)) or key.startswith(
-            ("prompts/", "memory/drafts/")
+            ("prompts/", "memory/drafts/", REFLECTIONS + "/")
         ):
             continue
         content = read(root, key)

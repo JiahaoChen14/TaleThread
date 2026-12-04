@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { useStudio } from '../lib'
 import Writing from '../views/Writing.vue'
 import History from '../views/History.vue'
+import Feedback from '../views/Feedback.vue'
 import CharacterState from '../views/CharacterState.vue'
 import Inventory from '../views/Inventory.vue'
 import RagStudio from '../views/RagStudio.vue'
@@ -18,6 +19,7 @@ const router = createRouter({
       component: History,
       meta: { title: '创作历史' },
     },
+    { path: '/feedback', component: Feedback, meta: { title: '写作反馈' } },
     {
       path: '/rag',
       component: RagStudio,

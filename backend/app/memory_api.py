@@ -2,12 +2,12 @@ from typing import Literal
 from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Query as Parameter
 from pydantic import BaseModel, Field
-from . import rag
+from . import feedback, rag
 from .api import ProjectPath, Outline
 from .config import atomic_text
 from .files import SETTING_PREFIXES, setting_terms
 from .files import managed_path, tree, files, file_path, parse, read, revision
-from .storage import confined, locks, transaction
+from .storage import REFLECTIONS, FeedbackAnalysis, confined, locks, transaction
 
 router = APIRouter(prefix="/api")
 DocType = Literal["events", "characters", "organizations", "locations", "world", "summaries"]
@@ -66,6 +66,7 @@ class Hit(BaseModel):
 
 @router.get("/memory/tree")
 def file_tree(root: ProjectPath):
+    feedback.backfill_reflections(root)
     return [{"path": key, "folder": folder} for key, folder in tree(root)]
 
 
@@ -132,6 +133,11 @@ def rename_folder(key: str, item: FileInfo, root: ProjectPath):
                     for checkpoint in db.scalars(select(Checkpoint)):
                         if checkpoint.draft_file.startswith(key + "/"):
                             checkpoint.draft_file = item.path + checkpoint.draft_file[len(key) :]
+                if key.startswith(REFLECTIONS + "/"):
+                    for analysis in db.scalars(select(FeedbackAnalysis).where(
+                        FeedbackAnalysis.summary_file.startswith(key + "/", autoescape=True)
+                    )):
+                        analysis.summary_file = item.path + analysis.summary_file[len(key) :]
                 db.flush()
                 src.rename(dst)
                 moved = True
@@ -144,6 +150,7 @@ def rename_folder(key: str, item: FileInfo, root: ProjectPath):
 
 @router.get("/memory/files")
 def listing(root: ProjectPath) -> list[FileInfo]:
+    feedback.backfill_reflections(root)
     return [FileInfo(path=k) for k in files(root)]
 
 

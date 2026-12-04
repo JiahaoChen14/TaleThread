@@ -16,6 +16,10 @@ export interface Turn {
 }
 interface ContextItem {
   character_id?: string
+  experience_id?: string
+  experience_version?: number
+  constraint_version_id?: string
+  constraint_version?: number
   source: string
   category?: string
   reason: string
@@ -94,12 +98,18 @@ export interface Progress {
   auto_warning: string
   auto_debug_detail?: Record<string, unknown> | null
 }
+export type TextProtocol = 'chat_completions' | 'generate_content'
+export type ChatTokenLimit = 'max_tokens' | 'max_completion_tokens'
+
 export interface Settings {
   debug_detail?: Record<string, unknown>
   generation_model: string
-  generation_base_url: string
+  generation_base_url: string | null
+  generation_protocol: TextProtocol
+  generation_chat_token_limit: ChatTokenLimit
   summary_model: string
-  summary_base_url: string
+  summary_base_url: string | null
+  summary_protocol: TextProtocol
   embedding_model: string
   embedding_provider: string
   ollama_base_url: string
@@ -115,10 +125,17 @@ export interface Settings {
   token_budget: number
   summary_interval: number
   summary_input_budget: number
+  feedback_model: string
+  feedback_base_url: string | null
+  feedback_protocol: TextProtocol
+  feedback_chat_token_limit: ChatTokenLimit
+  feedback_token_budget: number
+  feedback_max_output_tokens: number
   auto_summary: boolean
   data_dir: string
   generation_configured: boolean
   summary_configured: boolean
+  feedback_configured: boolean
   warning: string
 }
 export const fmtDate = (v: string) =>
@@ -164,6 +181,7 @@ export const groups: Record<string, string> = {
   'memory/items': '物品设定',
   'memory/summaries': '正式总结',
   'memory/drafts': '总结草稿',
+  'memory/reflections': '反思总结',
   prompts: 'Prompt 管理',
 }
 

@@ -253,7 +253,7 @@ function switchVersion(id: string) {
             <h3>上下文使用报告</h3>
             <p>输入预算：{{ report.token_budget }} Token</p>
             <p v-if="report.local_input_estimate != null">完整请求本地估算：{{ report.local_input_estimate }} Token</p>
-            <p v-if="report.preflight_count_method === 'API'">生成前 Gemini 计数：{{ report.preflight_token_count }} Token</p>
+            <p v-if="report.preflight_count_method === 'API'">生成前 API 计数：{{ report.preflight_token_count }} Token</p>
             <p v-else-if="report.preflight_count_method === 'estimate'">生成前按本地估算检查预算：{{ report.preflight_token_count }} Token</p>
             <p v-else>历史输入记录：{{ report.input_token_count }} Token（{{ report.token_count_method }}）</p>
             <p>生成后实际输入（usage_metadata）：{{ report.prompt_token_count ?? '未提供' }} Token</p>
@@ -264,6 +264,8 @@ function switchVersion(id: string) {
               <summary>{{ label }}（{{ items?.length }}）</summary>
               <p v-for="(item, i) in items" :key="i">{{ item.source === inventorySource ? '主角物品清单' : item.source }}<span v-if="item.line_index"> 第 {{ item.line_index }} 行</span>
                 · {{ item.category }} {{ item.memory_type }} · {{ item.reason }}
+                <span v-if="item.experience_id"> · {{ item.experience_id }} V{{ item.experience_version }}</span>
+                <span v-if="item.constraint_version_id"> · V{{ item.constraint_version }} · {{ item.constraint_version_id }}</span>
                 <span v-if="item.estimated_tokens != null"> · 估算 {{ item.estimated_tokens }} Token</span>
                 <span v-if="item.distance != null"> · Distance {{ item.distance.toFixed(4) }}</span>
               </p>

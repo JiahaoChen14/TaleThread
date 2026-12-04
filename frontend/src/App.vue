@@ -19,6 +19,7 @@ const store = useStudio(),
 const nav = [
   { path: '/', label: '写作台', icon: EditPen },
   { path: '/history', label: '创作历史', icon: Clock },
+  { path: '/feedback', label: '写作反馈', icon: EditPen },
   ...Object.entries(groups).map(([key, label]) => ({
     path: '/memory?group=' + key,
     label,

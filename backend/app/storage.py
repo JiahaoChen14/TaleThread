@@ -16,7 +16,11 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from .config import ROOT, atomic_text, config
 
 locks = defaultdict(RLock)
-GROUPS = ("events", "characters", "organizations", "locations", "items", "world", "summaries", "drafts")
+GROUPS = ("events", "characters", "organizations", "locations", "items", "world", "summaries", "drafts", "reflections")
+FEEDBACK_UPDATE = "prompts/feedback_update.md"
+RETIRED_FEEDBACK_PROMPTS = {"prompts/feedback.md", "prompts/feedback_observe.md", "prompts/feedback_integrate.md"}
+FEEDBACK_PROMPTS = {FEEDBACK_UPDATE, *RETIRED_FEEDBACK_PROMPTS}
+REFLECTIONS = "memory/reflections"
 
 
 def now():
@@ -158,6 +162,72 @@ class Checkpoint(Base):
     created_at: Mapped[str] = mapped_column(default=now)
 
 
+class FeedbackSettings(Base):
+    __tablename__ = "feedback_settings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    enabled: Mapped[bool]
+
+
+class WritingConstraintVersion(Base):
+    __tablename__ = "writing_constraint_versions"
+    id: Mapped[str] = mapped_column(primary_key=True, default=uid)
+    version: Mapped[int] = mapped_column(unique=True)
+    markdown: Mapped[str]
+    source: Mapped[str]
+    restored_from_id: Mapped[str | None] = mapped_column(ForeignKey("writing_constraint_versions.id"))
+    active: Mapped[bool]
+    created_at: Mapped[str] = mapped_column(default=now)
+    __table_args__ = (
+        Index("active_writing_constraints", "active", unique=True, sqlite_where=text("active=1")),
+    )
+
+
+class FeedbackAnalysis(Base):
+    __tablename__ = "feedback_analyses"
+    id: Mapped[str] = mapped_column(primary_key=True, default=uid)
+    selection: Mapped[list] = mapped_column(JSON)
+    diff_data: Mapped[dict] = mapped_column(JSON)
+    raw_response: Mapped[str | None]
+    proposed_markdown: Mapped[str | None]
+    # Structured reports are retained for existing analysis records.
+    result: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    summary_file: Mapped[str | None]
+    model_name: Mapped[str]
+    usage: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    error: Mapped[str] = mapped_column(default="")
+    status: Mapped[str] = mapped_column(server_default="legacy")
+    source: Mapped[str] = mapped_column(server_default="legacy")
+    base_version_id: Mapped[str | None] = mapped_column(ForeignKey("writing_constraint_versions.id"))
+    constraint_version_id: Mapped[str | None] = mapped_column(ForeignKey("writing_constraint_versions.id"))
+    reviewed_at: Mapped[str | None]
+    created_at: Mapped[str] = mapped_column(default=now)
+
+    @property
+    def proposal(self):
+        if self.proposed_markdown is not None:
+            return self.proposed_markdown
+        archived_update = (self.result or {}).get("integration")
+        return archived_update.get("updated_constraints_markdown") if archived_update else None
+
+
+class WritingExperience(Base):
+    __tablename__ = "writing_experiences"
+    id: Mapped[str] = mapped_column(primary_key=True, default=uid)
+    title: Mapped[str]
+    category: Mapped[str]
+    rule: Mapped[str]
+    applicability: Mapped[str]
+    exceptions: Mapped[str]
+    status: Mapped[str] = mapped_column(default="pending")
+    priority: Mapped[int] = mapped_column(default=0)
+    version: Mapped[int] = mapped_column(default=1)
+    analysis_id: Mapped[str | None] = mapped_column(ForeignKey("feedback_analyses.id"), index=True)
+    confidence: Mapped[str | None]
+    evidence: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[str] = mapped_column(default=now)
+    updated_at: Mapped[str] = mapped_column(default=now)
+
+
 def confined(root: Path, *parts: str):
     path = root.joinpath(*parts).resolve()
     if not path.is_relative_to(root.resolve()):
@@ -198,6 +268,19 @@ def engine(path: Path):
         columns = conn.exec_driver_sql("PRAGMA table_info(checkpoints)").mappings()
         if "input_report" not in {column["name"] for column in columns}:
             conn.exec_driver_sql("ALTER TABLE checkpoints ADD COLUMN input_report JSON")
+        columns = conn.exec_driver_sql("PRAGMA table_info(feedback_analyses)").mappings()
+        existing = {column["name"] for column in columns}
+        for name, declaration in {
+            "summary_file": "TEXT",
+            "status": "TEXT NOT NULL DEFAULT 'legacy'",
+            "source": "TEXT NOT NULL DEFAULT 'legacy'",
+            "base_version_id": "TEXT REFERENCES writing_constraint_versions(id)",
+            "constraint_version_id": "TEXT REFERENCES writing_constraint_versions(id)",
+            "reviewed_at": "TEXT",
+            "proposed_markdown": "TEXT",
+        }.items():
+            if name not in existing:
+                conn.exec_driver_sql(f"ALTER TABLE feedback_analyses ADD COLUMN {name} {declaration}")
         columns = conn.exec_driver_sql("PRAGMA table_info(item_definitions)").mappings()
         if "folder_path" not in {column["name"] for column in columns}:
             conn.exec_driver_sql("ALTER TABLE item_definitions ADD COLUMN folder_path TEXT NOT NULL DEFAULT ''")
@@ -225,6 +308,8 @@ def create_project(project_id, name, existing_ok=False):
         ]:
             confined(root, folder).mkdir(parents=True, exist_ok=True)
         for src in (ROOT / "prompts").glob("*.md"):
+            if f"prompts/{src.name}" in RETIRED_FEEDBACK_PROMPTS:
+                continue  # Retain existing project copies of the retired template.
             dst = confined(root, "prompts", src.name)
             if not dst.exists():
                 atomic_text(dst, src.read_text(encoding="utf-8"))
@@ -243,12 +328,18 @@ def workspace(project_id: str = "default"):
     root = project_path(project_id)
     if not confined(root, "project.json").is_file():
         raise HTTPException(404, "项目不存在")
+    with locks[root]:
+        prompt = confined(root, FEEDBACK_UPDATE)
+        if not prompt.exists():
+            atomic_text(prompt, (ROOT / FEEDBACK_UPDATE).read_text(encoding="utf-8"))
     return root
 
 
 @contextmanager
-def transaction(root):
+def transaction(root, *, write_lock=False):
     with locks[root], Session(engine(root), expire_on_commit=False) as db, db.begin():
+        if write_lock:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
         yield db
 
 

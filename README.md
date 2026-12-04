@@ -1,29 +1,24 @@
 # TaleThread
-在 Windows 11 本机运行的中文 AI 小说创作工具。写下粗略剧情大纲，用 Gemini 生成和重写正文，按轮次保存版本。DeepSeek 将选中正文整理为可编辑的剧情总结。长期记忆由作者维护，通过本地中文向量模型检索。
 
-## 启动
-在本目录打开 PowerShell。首次安装需要 Python 3.12 x64 和 Node.js LTS（已验证 Node 24.22）。
+TaleThread 是一款在 Windows 本机运行的中文小说创作工作室。每部作品独立管理剧情粗纲、正文版本、小说设定和长期记忆。
+
+## 安装与启动
+
+安装 Python 3.12 x64 和 Node.js LTS（22.18+ 或 24.12+），在项目根目录打开 PowerShell。
+
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start.ps1
 ```
-打开 http://127.0.0.1:18080 。设置页填写 Gemini 密钥与账户可用的模型名，按需配置 DeepSeek。密钥保存在 backend/.env，API 仅读取配置状态。开发模式使用 scripts/start-dev.ps1。
 
-## 第一次写作
-1. 在「写作台」填写粗纲，点击「生成正文」。成功后保存并选用 V1。首次生成失败时可在原轮重试。
-2. 修改正文并「保存为新版本」，或输入重写要求并「重写正文」。下拉框选中的版本就是当前有效版本。「新一轮」开启下一段剧情。
-3. 在「创作历史」预览各版本、采用旧版或回滚。归档轮次仍可查看。
-4. 在「工作室设置 → 自动总结」设置间隔、立即总结、查看覆盖范围。待总结轮次达到间隔后，生成下一轮正文时会并行生成前面轮次的 Markdown 总结草稿。可在记忆库将草稿整理为正式文件。
-5. 在「RAG Studio → Overview」手动重建，然后用粗纲测试检索。默认模型 BAAI/bge-small-zh-v1.5 在 CPU 上运行；首次使用需要下载权重，也支持本地模型目录。
+首次安装后，日常使用只需运行启动脚本。浏览器访问 <http://127.0.0.1:18080>。
 
-## 项目内容
-```text
-backend/app/      API、配置、SQLAlchemy 模型、写作、时间线、文件和索引
-backend/tests/    隔离的 API、SDK、回滚和索引测试
-frontend/src/     Vue 3、TypeScript、Router、Pinia、Element Plus
-prompts/          新建项目的默认模板
-data/projects/    各作品独立的数据库、记忆、模板和向量索引
-scripts/          Windows 安装、开发启动、生产启动与离线备份
-docs/             架构、数据模型、接口、实施与使用说明
-```
-安装、备份与恢复见 [Windows 使用说明](docs/WINDOWS_SETUP.md)。数据关系见 [数据模型](docs/DATA_MODEL.md)。验收结果与已知边界见 [项目状态](PROJECT_STATUS.md)。
+在「工作室设置 → 模型与 API」分别配置正文生成与重写、剧情总结、写作反馈分析的连接。选择服务支持的协议（Chat Completions 或 GenerateContent），填写 Base URL、模型 ID 和所需的 API Key，然后测试连接。API Key 保存在本机的 `backend/.env`。
+
+## 写作流程
+
+1. **开始一轮。** 选择或新建作品，在「写作台」填写剧情粗纲，按需选择提示词和设定文件，再点击「生成正文」。
+2. **修改和选稿。** 手改后可「保存为新版本」，也可以输入要求重写，或编辑粗纲后重新生成。在「创作历史」可预览和选用旧版本。改动历史时间线会使受影响的总结检查点失效。选定本轮正文后，点击「新一轮」继续。
+3. **维护设定和记忆。** 在「小说设定」管理人物、地点、物品等资料，在写作台按正文版本记录角色属性与物品变化。在「工作室设置 → 自动总结」可立即总结或设置自动总结间隔。达到间隔后，下一轮首次生成正文时会并行生成前面轮次的总结草稿。把草稿整理成正式记忆后，可在 RAG Studio 重建索引并测试检索。
+4. **积累写作约束。** 在「写作反馈」直接编辑约束，或选取已手改的轮次交给模型分析。对照 Markdown 差异审核整份更新，确认后会用于后续生成与重写。历史约束可查看和恢复。
+5. **通读与导出。** 在写作台打开「全文预览」，按轮次翻阅当前时间线中各轮最新保存的正文，也可下载 UTF-8 TXT。

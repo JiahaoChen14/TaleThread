@@ -4,7 +4,10 @@ from fastapi import HTTPException
 from sqlalchemy import func, or_, select, update
 from . import providers
 from .config import config
-from .context import Unit, build_context, check_required, render, report
+from .context import (
+    CONSTRAINT_CATEGORY, CONSTRAINT_VERSION_KEY, EXPERIENCE_CATEGORY, Unit, assemble, build_context,
+    check_required, constraint_units, render, report,
+)
 from .files import SETTING_PREFIXES, files, prompt, read, revision
 from .inventory_state import SOURCE as INVENTORY_SOURCE, section as inventory_section
 from .storage import Checkpoint, MemoryRevision, Turn, Generation
@@ -99,7 +102,10 @@ def append(db, root, turn, kind, value, setting_files=(), prompt_files=None):
             while origin.kind == "edit" and origin.parent_id:
                 origin = db.get(Generation, origin.parent_id)
             prior = origin.context_report or {}
-            sources = [dict(item) for item in prior.get("snapshot_sources", prior.get("selected", []))]
+            sources = [
+                dict(item) for item in prior.get("snapshot_sources", prior.get("selected", []))
+                if item["category"] not in {EXPERIENCE_CATEGORY, CONSTRAINT_CATEGORY}
+            ]
             settings = sorted((item for item in sources if item["category"] == "相关设定与状态"),
                               key=lambda item: item["source"])
             if not settings or not all(
@@ -126,7 +132,17 @@ def append(db, root, turn, kind, value, setting_files=(), prompt_files=None):
             note = value
             outline = parent.outline
             rewrite = prompt(root, "rewrite")
-            task = f"{rewrite}\n\n原始上下文快照\n{render(snapshot)}\n\n原始粗纲\n{outline}\n\n完整原始正文\n{parent.output_text}\n\n修改要求\n{note}"
+            snapshot.pop(EXPERIENCE_CATEGORY, None)
+            snapshot.pop(CONSTRAINT_CATEGORY, None)
+            snapshot.pop(CONSTRAINT_VERSION_KEY, None)
+            constraints = constraint_units(db)
+
+            def rewrite_task(current_snapshot):
+                return (
+                    f"{rewrite}\n\n原始上下文快照\n{render(current_snapshot)}\n\n原始粗纲\n{outline}"
+                    f"\n\n完整原始正文\n{parent.output_text}\n\n修改要求\n{note}"
+                )
+
             units = [
                 Unit("重写提示词", "prompts/rewrite.md", rewrite, 0, "重写必需"),
                 Unit("原始粗纲", "原始粗纲", outline, 0, "重写必需"),
@@ -149,9 +165,12 @@ def append(db, root, turn, kind, value, setting_files=(), prompt_files=None):
                                       metadata={"source_type": "dynamic_inventory"}))
                     continue
                 units.append(Unit(category, f"原始快照 · {category}", text, 1, "沿用原始上下文"))
+            units.extend(constraints)
+            snapshot.update(assemble(constraints))
+            task = rewrite_task(snapshot)
+            count, method = check_required(cfg, task, units, "重写完整请求")
             for unit in units:
                 unit.selected = True
-            count, method = check_required(cfg, task, units, "重写完整请求")
             context_report = report(cfg, count, method, units)
             if sources:
                 context_report["snapshot_sources"] = sources
@@ -173,7 +192,7 @@ def append(db, root, turn, kind, value, setting_files=(), prompt_files=None):
             usage,
             generation_max_output_tokens=cfg.generation_max_output_tokens,
             hit_output_limit=(
-                result.finish_reason == "MAX_TOKENS"
+                result.finish_reason in {"MAX_TOKENS", "length"}
                 if result.finish_reason
                 else (
                     True

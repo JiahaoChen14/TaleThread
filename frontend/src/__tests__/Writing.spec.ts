@@ -141,7 +141,7 @@ it('首次生成失败后重试同一轮，从当前定稿发起重写', async (
     await flushPromises()
     await sources()
     expect(wrapper.text()).toContain('完整请求本地估算：830')
-    expect(wrapper.text()).toContain('生成前 Gemini 计数：745')
+    expect(wrapper.text()).toContain('生成前 API 计数：745')
     expect(wrapper.text()).toContain('生成后实际输入（usage_metadata）：750')
     expect(wrapper.text()).not.toContain('历史输入记录：988')
     expect(fetch.mock.calls.filter(([url, opts]) => url.startsWith('/api/turns?') && opts.method === 'POST')).toHaveLength(1)

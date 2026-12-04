@@ -3,10 +3,10 @@ from dataclasses import dataclass, field
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from . import providers, rag
+from . import providers, rag, writing_constraints
 from .files import SETTING_PREFIXES, documents, read, setting_terms
 from .inventory_state import SOURCE as INVENTORY_SOURCE, section as inventory_section
-from .storage import Checkpoint, Generation, Turn
+from .storage import FEEDBACK_PROMPTS, Checkpoint, Generation, Turn
 
 
 DEFAULT_PROMPT_FILES = {
@@ -14,6 +14,10 @@ DEFAULT_PROMPT_FILES = {
     "prompts/system.md": "系统写作规则",
     "prompts/style.md": "写作风格",
 }
+EXPERIENCE_CATEGORY = "作者确认的写作经验"
+CONSTRAINT_CATEGORY = "作者写作约束"
+CONSTRAINT_VERSION_KEY = "作者写作约束版本 ID"
+CONSTRAINT_GUIDANCE = "按以下约束撰写正文。当前剧情纲领和正式设定仍是剧情事实的依据。"
 
 
 @dataclass
@@ -41,14 +45,29 @@ class Unit:
 
 
 def render(snapshot):
-    return "\n\n".join(f"【{k}】\n{v}" for k, v in snapshot.items())
+    return "\n\n".join(
+        f"【{key}】\n" + (CONSTRAINT_GUIDANCE + "\n\n" if key == CONSTRAINT_CATEGORY else "") + value
+        for key, value in snapshot.items() if key != CONSTRAINT_VERSION_KEY
+    )
 
 
 def assemble(units):
     sections = {}
     for unit in sorted(units, key=lambda u: (u.category == "当前粗纲", u.priority, u.order)):
         sections.setdefault(unit.category, []).append(unit.text)
+        if unit.category == CONSTRAINT_CATEGORY:
+            sections[CONSTRAINT_VERSION_KEY] = [unit.metadata["constraint_version_id"]]
     return {label: "\n\n".join(parts) for label, parts in sections.items()}
+
+
+def constraint_units(db):
+    row = writing_constraints.current(db)
+    if row is None or not row.markdown.strip():
+        return []
+    return [Unit(
+        CONSTRAINT_CATEGORY, f"写作约束 V{row.version}", row.markdown, 1, "完整生效文档",
+        metadata={"constraint_version_id": row.id, "constraint_version": row.version},
+    )]
 
 
 def report(cfg, count, method, units, filtered=()):
@@ -110,6 +129,8 @@ def build_context(db, root, sequence, outline, cfg, setting_files=(), prompt_fil
     for path in DEFAULT_PROMPT_FILES if prompt_files is None else dict.fromkeys(prompt_files):
         if not path.startswith("prompts/"):
             raise HTTPException(422, "请选择 prompts 目录中的文件")
+        if path.casefold() in FEEDBACK_PROMPTS:
+            raise HTTPException(422, "反馈分析提示词仅用于写作反馈")
         label = DEFAULT_PROMPT_FILES.get(path, f"提示词 · {path.removeprefix('prompts/')}")
         required.append(Unit(label, path, read(root, path), 0, "项目提示词"))
     required.append(Unit("当前粗纲", "本轮粗纲", outline, 0, "本轮粗纲"))
@@ -159,11 +180,12 @@ def build_context(db, root, sequence, outline, cfg, setting_files=(), prompt_fil
             "相关设定与状态", INVENTORY_SOURCE, inventory_section(db, sequence - 1),
             1, "手动选择主角物品清单", (INVENTORY_SOURCE,), {"source_type": "dynamic_inventory"},
         ))
+    required.extend(constraint_units(db))
     snapshot = assemble(required)
     label = (
         "P0 提示词与粗纲"
         if not any(u.priority == 1 for u in required)
-        else "P0 提示词与粗纲、P1 完整设定"
+        else "必需的提示词、粗纲、设定与写作约束"
     )
     count, method = check_required(cfg, render(snapshot), required, label)
     retrieval = {"excluded": []}
@@ -227,7 +249,9 @@ def build_context(db, root, sequence, outline, cfg, setting_files=(), prompt_fil
 MAX_OPTIONAL_COUNTS = 12
 
 
-def select_optional(cfg, required, optional, top_k, count, method):
+def select_optional(cfg, required, optional, top_k, count, method, render_trial=None):
+    if render_trial is None:
+        render_trial = lambda units: render(assemble(units))
     initial = []
     used = count
     rag_count = 0
@@ -254,7 +278,7 @@ def select_optional(cfg, required, optional, top_k, count, method):
     if method == "estimate":
         while initial:
             trial = required + initial
-            estimated = providers.estimate_request(render(assemble(trial)))
+            estimated = providers.estimate_request(render_trial(trial))
             if estimated <= cfg.token_budget:
                 return trial, estimated
             initial.pop().reason = "本地估算超过预算"
@@ -270,7 +294,7 @@ def select_optional(cfg, required, optional, top_k, count, method):
             for unit in optional[cursor:]:
                 unit.reason = "已达 Top-K"
             break
-        # Recent turns precede the distance-ranked RAG candidates.
+        # Recent turns precede distance-ranked RAG candidates.
         batch = optional[cursor:cursor + batch_size]
         excess = sum(u.priority == 3 for u in batch) - (top_k - rag_count)
         if excess > 0:
@@ -282,7 +306,7 @@ def select_optional(cfg, required, optional, top_k, count, method):
                 for unit in optional[cursor:]:
                     unit.reason = "复核次数已达上限，未逐条确认"
                 break
-            measured, source = providers.count_tokens(cfg, render(assemble(trial)))
+            measured, source = providers.count_tokens(cfg, render_trial(trial))
             if source != "API":
                 for unit in optional[cursor:]:
                     unit.reason = "计数接口不可用，沿用已复核请求"
@@ -297,7 +321,7 @@ def select_optional(cfg, required, optional, top_k, count, method):
             batch_size = len(batch) // 2
             continue
         else:
-            batch[0].reason = "Gemini 复核完整请求超过预算"
+            batch[0].reason = "模型接口复核完整请求超过预算"
         cursor += len(batch)
         batch_size = len(optional) - cursor
     return chosen, count

@@ -4,7 +4,7 @@ Vue Router 管理写作台、历史、分类文件编辑器、RAG Studio 和工�
 
 ## 从粗纲到上下文
 
-项目 prompts 提供模板。Context Builder 递归读取基础世界观，并按名称、别名和关键词装入完整设定。固定内容超出字符预算时提示调整。历史事件与正式总结进入 Dense Retrieval，召回后检查来源哈希、时间线和检查点，最后结合最近有效正文及本轮粗纲。每次生成持久化该次上下文，重写沿用原快照。DeepSeek 使用有效轮次生成草稿，作者确认后保存为正式总结。
+项目 prompts 提供模板。Context Builder 递归读取基础世界观，并按名称、别名和关键词装入完整设定。固定内容超出 Token 预算时提示调整。历史事件与正式总结进入 Dense Retrieval，召回后检查来源哈希、时间线和检查点，最后结合最近有效正文及本轮粗纲。每次生成持久化该次上下文。重写保留原始剧情与静态设定，并按来源刷新动态状态及当时生效的写作约束。剧情总结模型使用有效轮次生成草稿，作者确认后保存为正式总结。
 
 ## 从事件到活动集合
 
@@ -28,6 +28,21 @@ Vue Router 管理写作台、历史、分类文件编辑器、RAG Studio 和工�
 
 ## 模型适配
 
-Gemini 通过模型元数据确认 ID 和采样能力，DeepSeek 使用模型列表确认账户可用 ID，再发起生成请求。模型配置与本地密钥位于 backend/.env。错误详情在返回前脱敏，仅在前端内存展示。
+正文生成、剧情总结和反馈分析分别配置模型、服务地址、密钥和接口协议。两种文本适配器共用正文、Token 用量和结束原因的解析结果。GenerateContent 可读取模型元数据确认采样能力，可在正文发送前调用计数接口。Chat Completions 直接发送配置的模型和参数，正文预算使用本地 Token 估算。模型配置与密钥位于 `backend/.env`。错误详情在返回前脱敏，仅在前端内存展示。
 
-参考 [Gemini 模型元数据](https://ai.google.dev/api/models)、[DeepSeek Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/) 和 [Ollama Embed](https://docs.ollama.com/api/embed)。
+
+
+## 写作约束与反馈学习
+
+作品数据库保留两类反馈数据。
+
+| 数据表 | 职责 |
+| --- | --- |
+| `feedback_analyses` | 存储所选轮次及正文版本、Diff、作者说明、模型原始响应和用量、建议 Markdown、审核状态与版本引用。历史结构化报告留存用于追溯。 |
+| `writing_constraint_versions` | 存储历次完整 Markdown、递增版本号、来源与生效标记。回滚保留恢复来源，并创建一个新版本。 |
+
+学习请求将当前完整生效 Markdown、本次选中 Diff（含粗纲和邻近上下文）及作者说明一次发送给模型。复用 `providers.summarize()` 的反馈连接及用量解析。模型直接返回完整 Markdown，由 Python `difflib` 比较原文与候选。完整请求超预算时，请缩小选择范围。历史 Diff 和报告仅用于追溯。
+
+确认、拒绝、手动保存及恢复在项目锁和 SQLite 即时事务内执行。发布时校验客户端或建议所引用的基线版本，唯一索引保证同一作品最多一个生效版本。已有项目首次打开时补齐新表和分析字段，保留旧 `writing_experiences`、分析结果和反思文件。当前没有版本的作品可将 `approved` 旧经验显式整理成一个待审核初稿。已停用、待审核和已拒绝的旧经验留在数据库中。旧卡片注入在新版中由已审核的文档版本接替。
+
+Context Builder 将非空生效 Markdown 作为完整必需段计入正文预算。快照同时保存 Markdown 和版本 ID，版本 ID 只用于追溯。关闭学习分析后，生成仍使用生效文档。旧正文及其快照保持原状。

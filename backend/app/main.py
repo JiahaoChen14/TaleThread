@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .config import ROOT, Config, PublicConfig, config, public, save_config
+from .config import ROOT, TEXT_USES, Config, PublicConfig, config, public, save_config
 from .storage import confined, create_project, ensure_default, workspace
 
 app = FastAPI(title="TaleThread", version="0.1.0")
@@ -89,8 +89,8 @@ def settings_update(body: Config) -> PublicConfig:
     return save_config(body)
 
 
-@app.post("/api/settings/test/{provider}")
-def test_connection(provider: str, body: dict):
+@app.post("/api/settings/test/{use}")
+def test_connection(use: str, body: dict):
     from time import perf_counter
     from . import providers, rag
 
@@ -98,15 +98,14 @@ def test_connection(provider: str, body: dict):
     saved = config()
     from pydantic import ValidationError
 
-    prefix = {"gemini": "generation_", "deepseek": "summary_", "embedding": "embedding_"}.get(
-        provider
-    )
-    if not prefix:
+    use = {"gemini": "generation", "deepseek": "summary"}.get(use, use)
+    if use not in TEXT_USES and use != "embedding":
         raise HTTPException(404, "未知模型用途")
+    prefix = use + "_"
     fields = {
         k: v
         for k, v in body.items()
-        if k.startswith(prefix) or (provider == "embedding" and k == "ollama_base_url")
+        if k.startswith(prefix) or (use == "embedding" and k == "ollama_base_url")
     }
     if not fields.get(prefix + "api_key"):
         fields.pop(prefix + "api_key", None)
@@ -117,22 +116,19 @@ def test_connection(provider: str, body: dict):
             422, "请检查模型设置 " + ", ".join(str(e["loc"][-1]) for e in exc.errors())
         ) from None
     capabilities = {}
-    if provider == "gemini" and not body.generation_api_key.get_secret_value():
-        raise HTTPException(409, "请填写 Gemini API Key")
     dimension = None
-    if provider == "gemini":
+    if use == "generation":
         providers.generate(body, "只回复 OK", capabilities)
-        model = body.generation_model
-    elif provider == "deepseek":
+    elif use == "summary":
         providers.summarize(body, "将“今天晴天”总结为一个词")
-        model = body.summary_model
-    elif provider == "embedding":
-        dimension = len(rag.embed(["连接测试"], body)[0])
-        model = body.embedding_model
+    elif use == "feedback":
+        response = providers.analyze_feedback(body, "只回复 OK")
+        if response.incomplete_reason or not response.text.strip():
+            raise HTTPException(502, "反馈分析模型未完整返回文本")
     else:
-        raise HTTPException(404, "未知模型用途")
+        dimension = len(rag.embed(["连接测试"], body)[0])
     return dict(
-        model=model,
+        model=getattr(body, prefix + "model"),
         capabilities=capabilities,
         latency_ms=round((perf_counter() - start) * 1000),
         dimension=dimension,
@@ -147,7 +143,7 @@ def serve_frontend():
     @app.get("/{page:path}", include_in_schema=False)
     def spa(page: str):
         if (
-            page not in {"", "history", "memory", "characters", "inventory", "rag", "settings"}
+            page not in {"", "history", "feedback", "memory", "characters", "inventory", "rag", "settings"}
             or not (dist / "index.html").exists()
         ):
             raise HTTPException(404, "页面不存在")
@@ -159,10 +155,12 @@ from .character_api import router as character_router
 from .inventory_api import router as inventory_router
 from .history_api import router as history_router
 from .memory_api import router as memory_router
+from .feedback_api import router as feedback_router
 
 app.include_router(router)
 app.include_router(history_router)
 app.include_router(memory_router)
 app.include_router(character_router)
 app.include_router(inventory_router)
+app.include_router(feedback_router)
 serve_frontend()

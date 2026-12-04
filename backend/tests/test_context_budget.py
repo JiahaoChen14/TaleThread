@@ -83,7 +83,7 @@ def test_saving_latest_turn_preserves_settings_for_the_next_turn(client):
 
 @pytest.mark.parametrize(("text", "expected"), [
     ("", 0), ("灯火阑珊。", 5), ("Write the scene.", 6),
-    ("第12345章：Gemini 2!", 9), ("😀", 2),
+    ("第12345章：Novel 2!", 9), ("😀", 2),
 ])
 def test_local_estimate(text, expected):
     assert providers.estimate_tokens(text) == expected
@@ -98,7 +98,7 @@ def test_count_service_failure_is_estimated(client, monkeypatch):
     def unavailable(*_, **kwargs):
         raise RuntimeError("offline")
 
-    monkeypatch.setattr(providers, "gemini_client", unavailable)
+    monkeypatch.setattr(providers, "genai_client", unavailable)
     value, method = providers.count_tokens(cfg, "字 😀")
     assert method == "estimate" and value == providers.estimate_request("字 😀")
     monkeypatch.setattr(writing, "config", lambda: cfg)
@@ -206,8 +206,8 @@ def test_greedy_packing_and_final_recount(client, monkeypatch):
     assert context.render(snap) in counted
     assert snap["检索记忆"] == "[a]\n最初\n\n[a]\n后来\n\n[c]\n额外"
     assert [v["reason"] for v in report["excluded"]] == [
-        "Gemini 复核完整请求超过预算",
-        "Gemini 复核完整请求超过预算",
+        "模型接口复核完整请求超过预算",
+        "模型接口复核完整请求超过预算",
     ]
     assert snap["最近剧情"].index("第一个") < snap["最近剧情"].index("第三个")
 
@@ -232,7 +232,7 @@ def test_real_candidate_pool_can_fill_past_oversize_hit(client, monkeypatch):
     version = create(client)["versions"][0]
     assert json.loads(version["context_snapshot"])["检索记忆"] == f"[{key}]\n- [关系] 次选"
     assert {r["reason"] for r in version["context_report"]["excluded"]} == {
-        "Gemini 复核完整请求超过预算",
+        "模型接口复核完整请求超过预算",
         "距离阈值",
     }
 
@@ -281,7 +281,7 @@ def test_refill_recent_and_rag_then_report_usage(client, monkeypatch):
     assert report["preflight_token_count"] == 95 and report["prompt_token_count"] == 96
     assert [i["source"] for i in report["selected"] if not i["required"]] == ["第 2 轮", "a"]
     assert [(i["source"], i["reason"]) for i in report["excluded"]] == [
-        ("第 1 轮", "Gemini 复核完整请求超过预算")
+        ("第 1 轮", "模型接口复核完整请求超过预算")
     ]
     for category in ("最近剧情", "检索记忆"):
         assert report["categories"][category] == sum(

@@ -125,7 +125,7 @@ def test_connection_probes(client, monkeypatch):
 
     monkeypatch.setattr(providers, "generate", generate)
     assert client.post(
-        "/api/settings/test/gemini",
+        "/api/settings/test/generation",
         json={
             "generation_model": "unsaved",
             "generation_api_key": "test",
@@ -133,9 +133,23 @@ def test_connection_probes(client, monkeypatch):
         },
     ).json()["capabilities"] == {"top_k": False}
     assert (
-        client.post("/api/settings/test/deepseek", json={"summary_model": "local"}).json()["model"]
+        client.post("/api/settings/test/summary", json={"summary_model": "local"}).json()["model"]
         == "local"
     )
+    def analyze(body, task):
+        assert body.feedback_model == "feedback-probe" and task == "只回复 OK"
+        assert body.feedback_api_key.get_secret_value() == "temporary-feedback-key"
+        assert body.feedback_protocol == "generate_content"
+        assert body.summary_model == cfg.summary_model
+        return providers.SummaryResult("OK")
+
+    monkeypatch.setattr(providers, "analyze_feedback", analyze)
+    response = client.post("/api/settings/test/feedback", json={
+        "feedback_model": "feedback-probe", "feedback_protocol": "generate_content",
+        "feedback_api_key": "temporary-feedback-key", "summary_model": "ignored",
+    }).raise_for_status()
+    assert response.json()["model"] == "feedback-probe"
+    assert not client.get("/api/settings").json()["feedback_configured"]
     seen = []
 
     def post(url, json, timeout, trust_env):
@@ -231,7 +245,7 @@ def test_automatic_summary_warning_contains_transient_debug(client, monkeypatch)
 
     def fail(*_):
         raise providers.ProviderError(
-            429, "deepseek", {"provider": "deepseek", "message": "rate limit"}
+            429, "剧情总结", {"provider": "剧情总结", "message": "rate limit"}
         )
 
     monkeypatch.setattr(providers, "summarize", fail)

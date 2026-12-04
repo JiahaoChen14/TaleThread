@@ -2,6 +2,8 @@ import re
 from dataclasses import dataclass
 from fastapi import HTTPException
 
+from .config import TEXT_USES
+
 
 class ProviderError(HTTPException):
     def __init__(self, status, provider, debug):
@@ -10,8 +12,6 @@ class ProviderError(HTTPException):
 
 
 def failure(provider, exc, cfg, fallback=502):
-    import re
-
     response = getattr(exc, "response", None)
     code = getattr(response, "status_code", None) or getattr(exc, "code", None)
     status = code if isinstance(code, int) and 400 <= code <= 599 else fallback
@@ -20,8 +20,8 @@ def failure(provider, exc, cfg, fallback=502):
 
     def clean(value):
         value = str(value)
-        for secret in (cfg.generation_api_key, cfg.summary_api_key):
-            key = secret.get_secret_value()
+        for use in TEXT_USES:
+            key = getattr(cfg, f"{use}_api_key").get_secret_value()
             if key:
                 value = value.replace(key, "[redacted]")
         value = re.sub(r"(?i)(?:basic|digest)\s+[^,\r\n\"']+", "[redacted]", value)
@@ -57,24 +57,8 @@ def failure(provider, exc, cfg, fallback=502):
     )
 
 
-def gemini_capabilities(info):
+def sampling_capabilities(info):
     return {k: getattr(info, k, None) is not None for k in ("temperature", "top_p", "top_k")}
-
-
-def summary_parameters(cfg):
-    model = cfg.summary_model.lower()
-    # Current first-party models default to thinking mode. Retain that default.
-    if model == "deepseek-flash":
-        if cfg.summary_top_p is not None and cfg.summary_top_p < 0.95:
-            raise HTTPException(422, "deepseek-flash 的思考模式需要 Top P 至少为 0.95")
-        keys = ("top_p",)
-    elif model in {"deepseek-reasoner", "deepseek-v4-pro"}:
-        keys = ()
-    else:
-        keys = ("temperature", "top_p")
-    return {
-        k: getattr(cfg, "summary_" + k) for k in keys if getattr(cfg, "summary_" + k) is not None
-    }
 
 
 @dataclass
@@ -113,10 +97,10 @@ def estimate_request(task):
 
 
 def count_tokens(cfg, task):
-    if cfg.generation_model and cfg.generation_api_key.get_secret_value():
+    if cfg.generation_protocol == "generate_content" and cfg.text_ready("generation"):
         try:
-            with gemini_client(cfg, timeout=15000) as client:
-                count = client.models.count_tokens(model=cfg.generation_model, contents=task)
+            with genai_client(cfg, "generation", timeout=15000) as client:
+                count = client.models.count_tokens(model=cfg.generation_model.strip(), contents=task)
                 if isinstance(count.total_tokens, int) and count.total_tokens > 0:
                     return count.total_tokens, "API"
         except Exception:
@@ -124,49 +108,47 @@ def count_tokens(cfg, task):
     return estimate_request(task), "estimate"
 
 
-def gemini_client(cfg, timeout=180000):
+def genai_client(cfg, use, timeout=180000):
     from google import genai
     from google.genai import types
 
     return genai.Client(
-        api_key=cfg.generation_api_key.get_secret_value(),
+        api_key=getattr(cfg, f"{use}_api_key").get_secret_value(),
         http_options=types.HttpOptions(
-            base_url=str(cfg.generation_base_url).rstrip("/"), timeout=timeout
+            base_url=str(getattr(cfg, f"{use}_base_url")).rstrip("/"), timeout=timeout,
+            retry_options=types.HttpRetryOptions(attempts=1),
         ),
     )
 
 
-def generate(cfg, task, capabilities=None):
-    key = cfg.generation_api_key.get_secret_value()
-    if not key or not cfg.generation_model:
-        raise HTTPException(409, "请先在设置中填写 文本生成 API 密钥和模型名称")
+def generate_content(cfg, use, task, params, capabilities=None):
+    from google.genai.errors import APIError
+
+    model = getattr(cfg, f"{use}_model").strip()
     try:
-        with gemini_client(cfg) as client:
-            params = {
-                k: getattr(cfg, "generation_" + k)
-                for k in ("temperature", "top_p", "top_k")
-                if getattr(cfg, "generation_" + k) is not None
-            }
-            info = client.models.get(model=cfg.generation_model)
-            supported = gemini_capabilities(info)
-            if capabilities is not None:
-                capabilities.update(supported)
-            if params:
-                params = {k: v for k, v in params.items() if supported[k]}
-                if params.get("temperature", 0) > (info.max_temperature or 2):
-                    raise ValueError("Temperature 超过模型支持范围")
-            params["max_output_tokens"] = cfg.generation_max_output_tokens
-            response = client.models.generate_content(
-                model=cfg.generation_model, contents=task, config=params
-            )
+        with genai_client(cfg, use) as client:
+            if capabilities is not None or params.keys() & {"temperature", "top_p", "top_k"}:
+                try:
+                    info = client.models.get(model=model)
+                except APIError as exc:
+                    if exc.code not in {404, 405, 501}:
+                        raise
+                else:
+                    supported = sampling_capabilities(info)
+                    if capabilities is not None:
+                        capabilities.update(supported)
+                    params = {k: v for k, v in params.items() if supported.get(k, True)}
+                    if info.max_temperature is not None and params.get("temperature", 0) > info.max_temperature:
+                        raise ValueError("Temperature 超过模型支持范围")
+            response = client.models.generate_content(model=model, contents=task, config=params)
             body = response.text
     except Exception as exc:
-        raise failure("gemini", exc, cfg) from None
+        raise failure(TEXT_USES[use], exc, cfg) from None
     usage = getattr(response, "usage_metadata", None)
     candidates = getattr(response, "candidates", None) or []
     reason = getattr(candidates[0], "finish_reason", None) if candidates else None
     return GenerationResult(
-        checked(body, "文本生成 API"),
+        body or "",
         **{
             key: getattr(usage, key, None)
             for key in (
@@ -187,40 +169,95 @@ class SummaryResult:
     completion_tokens: int | None = None
     total_tokens: int | None = None
     reasoning_tokens: int | None = None
+    incomplete_reason: str | None = None
 
 
-def summarize(cfg, task):
+def sampling_parameters(cfg, use):
+    keys = ("temperature", "top_p")
+    if use == "generation" and cfg.generation_protocol == "generate_content":
+        keys += ("top_k",)
+    return {k: value for k in keys if (value := getattr(cfg, f"{use}_{k}")) is not None}
+
+
+def require_connection(cfg, use):
+    if not cfg.text_ready(use):
+        raise HTTPException(409, f"请在工作室设置中填写{TEXT_USES[use]}的 API Key、Base URL 和模型名称")
+
+
+def generate(cfg, task, capabilities=None):
+    params = sampling_parameters(cfg, "generation")
+    if cfg.generation_protocol == "chat_completions":
+        if capabilities is not None:
+            capabilities["top_k"] = False
+        limit = cfg.generation_chat_token_limit
+    else:
+        limit = "max_output_tokens"
+    params[limit] = cfg.generation_max_output_tokens
+    result = complete_text(cfg, "generation", task, params, capabilities)
+    result.text = checked("" if result.finish_reason == "refusal" else result.text, "文本生成 API")
+    return result
+
+
+def summarize(cfg, task, *, use="summary"):
+    if use == "feedback":
+        limit = "max_output_tokens" if cfg.feedback_protocol == "generate_content" else cfg.feedback_chat_token_limit
+        return analysis_result(complete_text(cfg, use, task, {limit: cfg.feedback_max_output_tokens}))
+    result = analysis_result(complete_text(cfg, "summary", task, sampling_parameters(cfg, "summary")))
+    if result.incomplete_reason:
+        detail = f"总结未完整返回（{result.incomplete_reason}），可以重试"
+        if result.total_tokens is not None:
+            detail += f"。本次 API 已用 {result.total_tokens} Token"
+        raise HTTPException(502, detail)
+    result.text = result.text.strip()
+    return result
+
+
+def analyze_feedback(cfg, task):
+    return summarize(cfg, task, use="feedback")
+
+
+def complete_text(cfg, use, task, params, capabilities=None):
+    require_connection(cfg, use)
+    if getattr(cfg, f"{use}_protocol") == "chat_completions":
+        return chat_completion(cfg, use, task, params)
+    return generate_content(cfg, use, task, params, capabilities)
+
+
+def analysis_result(result):
+    return SummaryResult(
+        result.text, result.prompt_token_count, result.candidates_token_count,
+        result.total_token_count, result.thoughts_token_count,
+        result.finish_reason if (result.finish_reason or "").lower() != "stop" else None,
+    )
+
+
+def chat_completion(cfg, use, task, params):
     from openai import OpenAI
 
-    key = cfg.summary_api_key.get_secret_value()
-    if not key or not cfg.summary_model:
-        raise HTTPException(409, "请先在设置中填写 文本总结 API 密钥和模型名称")
-    params = summary_parameters(cfg)
     try:
         with OpenAI(
-            api_key=key, base_url=str(cfg.summary_base_url), timeout=180, max_retries=0
+            api_key=getattr(cfg, f"{use}_api_key").get_secret_value(),
+            base_url=str(getattr(cfg, f"{use}_base_url")),
+            timeout=180, max_retries=0,
         ) as client:
             res = client.chat.completions.create(
-                model=cfg.summary_model,
+                model=getattr(cfg, f"{use}_model").strip(),
                 messages=[{"role": "user", "content": task}],
                 **params,
             )
             choice = res.choices[0]
             body = choice.message.content
     except Exception as exc:
-        raise failure("deepseek", exc, cfg) from None
+        raise failure(TEXT_USES[use], exc, cfg) from None
     usage = res.usage
-    if choice.finish_reason not in (None, "stop") or getattr(choice.message, "refusal", None):
-        detail = f"总结未完整返回（{choice.finish_reason or 'refusal'}），可以重试"
-        if usage is not None and usage.total_tokens is not None:
-            detail += f"。本次 API 已用 {usage.total_tokens} Token"
-        raise HTTPException(502, detail)
-    return SummaryResult(
-        (body or "").strip(),
+    refusal = getattr(choice.message, "refusal", None)
+    return GenerationResult(
+        body or refusal or "",
         getattr(usage, "prompt_tokens", None),
         getattr(usage, "completion_tokens", None),
         getattr(usage, "total_tokens", None),
         getattr(getattr(usage, "completion_tokens_details", None), "reasoning_tokens", None),
+        "refusal" if refusal else choice.finish_reason,
     )
 
 

@@ -8,7 +8,7 @@ from test_writing import create
 
 def options(c, **changes):
     cfg = c.get("/api/settings").json()
-    for field in ("generation_configured", "summary_configured", "warning"):
+    for field in ("generation_configured", "summary_configured", "feedback_configured", "warning"):
         cfg.pop(field, None)
     c.put("/api/settings", json={**cfg, **changes}).raise_for_status()
 

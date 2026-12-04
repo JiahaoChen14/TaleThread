@@ -9,7 +9,7 @@ from .config import config
 from .context import checkpoints_before, setting_documents
 from .context import DEFAULT_PROMPT_FILES
 from .files import files
-from .storage import Generation, Turn, locks, require, transaction, workspace
+from .storage import FEEDBACK_PROMPTS, Generation, Turn, locks, require, transaction, workspace
 
 router = APIRouter(prefix="/api")
 ProjectPath = Annotated[Path, Depends(workspace)]
@@ -181,7 +181,9 @@ def version_list(turn_id: str, root: ProjectPath) -> list[VersionInfo]:
 
 @router.get("/generation-prompts")
 def generation_prompts(root: ProjectPath) -> list[GenerationPrompt]:
-    available = {path for path in files(root) if path.startswith("prompts/")}
+    available = {
+        path for path in files(root) if path.startswith("prompts/") and path.casefold() not in FEEDBACK_PROMPTS
+    }
     paths = [path for path in DEFAULT_PROMPT_FILES if path in available]
     paths.extend(sorted(available.difference(DEFAULT_PROMPT_FILES)))
     return [

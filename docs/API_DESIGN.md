@@ -54,7 +54,7 @@
 
 |方法与路径（相对 /api）|用途|
 |---|---|
-|POST settings/test/{provider}|测试当前表单中的 gemini、deepseek 或 embedding 配置，返回模型、耗时、能力或维度|
+|POST settings/test/{use}|测试 `generation`、`summary`、`feedback` 或 `embedding` 的当前表单配置，返回模型、耗时、能力或维度|
 |GET memory/tree|列出文件与空目录，path 为完整项目相对路径|
 |POST memory/folders、PATCH / DELETE memory/folders/{path}|创建目录、在同一父目录内改名、删除空目录|
 |PUT / DELETE memory/files/{path}|保存时提交 expected_hash，创建时可传空串。DELETE 保留路径结构移入 archive|
@@ -66,3 +66,28 @@
 |GET rag/metadata|统计活动集合中各业务字段的类型与片段覆盖数|
 
 供应商异常包含 detail 和临时 debug_detail。项目文件与 RAG 操作继续采用 project_id 查询参数。模型设置为全局配置。
+
+`/api/settings` 为 `generation`、`summary` 和 `feedback` 分别保存 `*_protocol`、`*_base_url`、`*_model` 和 `*_api_key`。协议可选 `chat_completions` 或 `generate_content`。读取时以 `*_configured` 返回密钥配置状态。保存和连接测试时，空密钥沿用对应连接的已保存值。采用 Chat Completions 的生成和反馈连接可通过 `*_chat_token_limit` 选择 `max_tokens` 或 `max_completion_tokens`。
+
+## 写作反馈
+
+接口位于 `/api/feedback`，沿用 `project_id` 查询参数。
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| GET /settings · PUT /settings | 读取或保存作品级学习开关 `enabled`。开关只控制发起分析。 |
+| GET /turns | 列出当前和归档正文轮次、所选版本、父链中的 AI 基准、差异状态和历史分析标记。 |
+| POST /preview | 提交 `{turn_ids, author_note?}`。返回原始 Diff、选中的修改资料、基线版本 ID、完整请求的 Token 估算、阻止原因及 `fingerprint`。 |
+| POST /analyses | 提交 `{turn_ids, author_note?, fingerprint}`。重新校验预览后发出一次模型请求，接收完整 Markdown。 |
+| GET /analyses · GET /analyses/{id} | 列出历史，或读取建议文档 `proposed_markdown`、文档 Diff、正文版本、原始 Diff、模型响应、用量与处理状态。旧分析报告由 `archived_report` 提供。 |
+| POST /analyses/{id}/review | 提交 `{decision: "confirm" \| "reject"}`。确认发布一个新版本。拒绝记录决定并保留生效版本。 |
+| GET /constraints · PUT /constraints | 读取 `{current, legacy_available}`。手动保存提交 `{base_version_id, markdown}`，返回新版本。无基线时传 `null`。 |
+| GET /constraints/versions · GET /constraints/versions/{id} | 列出版本元数据，或读取指定版本的完整 Markdown。 |
+| POST /constraints/versions/{id}/restore | 提交 `{base_version_id}`，按目标文档内容创建新的生效版本。 |
+| POST /constraints/import-legacy | 当前无版本且存在已确认旧经验时，整理一份待审核的初稿。 |
+
+分析状态包括 `pending`、`confirmed`、`rejected`、`no_change`、`failed` 和 `legacy`。详情通过 `base_version_id` 追溯学习基线，通过 `constraint_version_id` 关联确认产生的版本或未变化时保留的版本。过期预览、重复审核及基线冲突返回 409。无有效差异、关闭分析、连接欠缺或完整请求超出输入预算时，预览给出阻止原因，提交返回 422。模型响应截断、超出文档长度上限或意外清空已有规则时，创建带 `error` 的历史记录。供应商连接错误同样保存失败记录，并返回相应错误码。
+
+旧版记录和反思总结仍可查看。已有总结文件可编辑或归档，旧记录在打开详情或文件列表时补齐总结。归档后返回空的 `summary_file` 和 `summary_text`，原始结果仍在 `archived_report.analysis_summary`。
+
+工作室 `/api/settings` 的 `feedback_token_budget` 和 `feedback_max_output_tokens` 控制反馈每次请求的预算及输出预留。正文快照以 `作者写作约束` 保存注入的 Markdown，并以 `作者写作约束版本 ID` 保存版本 ID。

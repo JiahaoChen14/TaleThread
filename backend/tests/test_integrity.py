@@ -34,7 +34,7 @@ def test_disused_memory_and_stale_tab(client, monkeypatch):
 
 def test_keys_validation_and_backup(client, tmp_path):
     cfg = client.get("/api/settings").json()
-    for key in ("generation_configured", "summary_configured", "warning"):
+    for key in ("generation_configured", "summary_configured", "feedback_configured", "warning"):
         del cfg[key]
     # A disposable marker verifies output redaction. No credential is required.
     marker = "test-redaction-marker"
